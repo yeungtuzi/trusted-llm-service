@@ -1,0 +1,1366 @@
+{
+ "all_pass": true,
+ "results": [
+  {
+   "id": "S01",
+   "name": "篡改响应",
+   "note": "Expects 🔴 response_mismatch; the pinned code for a seal mismatch is chain_hash_mismatch (errors.py).",
+   "runs": [
+    {
+     "label": "origin-sealed, body content tampered post-sign",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "chain_hash_mismatch",
+      "message": "outermost layer's response_hash differs from the final body (content altered after the last hop emitted it)",
+      "depth": 1,
+      "response_hash": "sha256:fecc21ec409d8490e54ddc343aa7ae7eebada444c9e9b14f6c84d75197e9b861",
+      "layers": [],
+      "attribution": {
+       "verdict": "unattributable",
+       "evidence": "内容未被任何信封覆盖 → 不可归因（内容不可信）",
+       "matches": [
+        false
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": false
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（chain_hash_mismatch）：outermost layer's response_hash differs from the final body (content altered after the last hop emitted it)",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S02",
+   "name": "重放",
+   "note": "verify.py §6 step 5: client_digest and nonce mismatches both surface as request_mismatch. Binding-only scope: cross-invocation replay lives in verify_response's replay_cache (library level), not in the per-invocation CLI path this matrix drives.",
+   "runs": [
+    {
+     "label": "request body mismatch — envelope bound to a different body",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "request_mismatch",
+      "message": "outermost client_digest != sha256(request_body)",
+      "depth": 1,
+      "response_hash": null,
+      "layers": [],
+      "attribution": null,
+      "request_binding": {
+       "client_sent_digest": "sha256:d277d654562ecdbc5bd8aee0318eed2179962bd9d188df65506fdca1eb0f0da2",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": false,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（request_mismatch）：outermost client_digest != sha256(request_body)",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    },
+    {
+     "label": "nonce mismatch — fresh client nonce vs envelope-bound nonce",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "request_mismatch",
+      "message": "outermost nonce != client-supplied nonce",
+      "depth": 1,
+      "response_hash": null,
+      "layers": [],
+      "attribution": null,
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（request_mismatch）：outermost nonce != client-supplied nonce",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S03",
+   "name": "剥离签名",
+   "note": "§16: fail-closed by default; --allow-unsigned downgrades to degraded (never green-silent).",
+   "runs": [
+    {
+     "label": "unsigned body, registry declares signs_every_response",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "policy_violation",
+      "message": "endpoint declares signs_every_response but the response is unsigned",
+      "depth": 0,
+      "response_hash": null,
+      "layers": [],
+      "attribution": null,
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": null,
+       "envelope_request_hash": null,
+       "echo_matches_sent": false,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（policy_violation）：endpoint declares signs_every_response but the response is unsigned",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    },
+    {
+     "label": "control: --allow-unsigned degrades instead of violating",
+     "rc": 0,
+     "verdict": {
+      "status": "degraded",
+      "severity": "yellow",
+      "code": null,
+      "message": "response unsigned (endpoint did not declare signs_every_response)",
+      "depth": 0,
+      "response_hash": null,
+      "layers": [],
+      "attribution": null,
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": null,
+       "envelope_request_hash": null,
+       "echo_matches_sent": false,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S04",
+   "name": "冒名",
+   "note": "🔴 pin 不匹配 — key_id not bound to the deployment in the registry (G24).",
+   "runs": [
+    {
+     "label": "registered deployment_id, unbound signing key",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "unknown_key_i",
+      "message": "key_id '94dba32b51f94ea9' not bound to deployment 'origin-demo'",
+      "depth": 1,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "94dba32b51f94ea9",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "fail"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": false
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（unknown_key_i）：key_id '94dba32b51f94ea9' not bound to deployment 'origin-demo'",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S05",
+   "name": "降级模型（weights 锚定）",
+   "note": "Weights anchor: mismatch becomes a client-policy block; verify status is never downgraded (ADR-023 #1).",
+   "runs": [
+    {
+     "label": "served weights ≠ declared manifest (model downgrade)",
+     "rc": 1,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 1,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "weights manifest mismatch for origin-demo: registry declares dddb9bdf4a2d66e3e799247a3177e08edd376bbe7585d82c566a8a5a63a30d1a, <tmp-dir>/weights-actual computes 7a6216d789c8b37c52e09f996491ba67532e39d3cbdb5f176343258d45622239",
+       "hop": null
+      },
+      "weights": {
+       "checked": true,
+       "origin_deployment": "origin-demo",
+       "declared": "dddb9bdf4a2d66e3e799247a3177e08edd376bbe7585d82c566a8a5a63a30d1a",
+       "computed": "7a6216d789c8b37c52e09f996491ba67532e39d3cbdb5f176343258d45622239",
+       "match": false,
+       "file_count": 1,
+       "total_bytes": 4096
+      }
+     },
+     "fails": [],
+     "pass": true
+    },
+    {
+     "label": "control: matching weights dir → no block (status untouched, ADR-023 #1)",
+     "rc": 0,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 1,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      },
+      "weights": {
+       "checked": true,
+       "origin_deployment": "origin-demo",
+       "declared": "dddb9bdf4a2d66e3e799247a3177e08edd376bbe7585d82c566a8a5a63a30d1a",
+       "computed": "dddb9bdf4a2d66e3e799247a3177e08edd376bbe7585d82c566a8a5a63a30d1a",
+       "match": true,
+       "file_count": 1,
+       "total_bytes": 2048
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S06",
+   "name": "静默 fallback",
+   "note": "protocol.md §: model mismatch is informational (🟢 verdict); the 🟡 UI label is client-plugin work.",
+   "runs": [
+    {
+     "label": "requested Qwen3-0.6B, served backup-model-7b (chain honest)",
+     "rc": 0,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 2,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "backup-model-7b",
+        "requested_model": "Qwen3-0.6B",
+        "issued_at": 1796574840,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "origin",
+        "deployment_id": "backup-dep",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "backup-model-7b",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S07",
+   "name": "合法中转（重序列化, jcs）",
+   "note": "jcs canonicalization absorbs key order (run 2); an honest bytes→jcs re-sign over identical content stays green with origin attribution (run 1) because per-layer matches use each layer's own mode and jcs is content-preserving, so the child_content_hash anchor agrees with digest(jcs, final body). Mixed-mode CONTENT tampering at a boundary is now attributable and blocked via child_content_hash (S19).",
+   "runs": [
+    {
+     "label": "genuine bytes origin + jcs relay, identical content (mixed-mode boundary)",
+     "rc": 0,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 2,
+      "response_hash": "sha256:448b788e219664c9e0d02073dfec17fe77287d9392c843dfc3fcb4715e8bb6bc",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574840,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    },
+    {
+     "label": "jcs origin + jcs relay, gateway reordered top-level keys",
+     "rc": 0,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 2,
+      "response_hash": "sha256:448b788e219664c9e0d02073dfec17fe77287d9392c843dfc3fcb4715e8bb6bc",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574841,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S08",
+   "name": "网关改标签",
+   "note": "§5.2bis/7g: bytes mode requires response_hash == child_hash; relabeling breaks the seal.",
+   "runs": [
+    {
+     "label": "model relabeled + re-signed, bytes seal",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "chain_hash_mismatch",
+      "message": "layer 0 signed different content than it received (bytes mode claimed, response_hash != child_hash)",
+      "depth": 2,
+      "response_hash": "sha256:0fcab49b5535cc4bd54440fc928aea3c29d219a45301d3077d6f50dacaf5ef00",
+      "layers": [],
+      "attribution": {
+       "verdict": "relay",
+       "evidence": "第 0 层 child_hash 与其 response_hash 不符（同 bytes 模式可比）——该层签名覆盖了与其所收不同的内容 → 证据指向第 0 层（relay）［需审计锚定］",
+       "matches": [
+        true,
+        false
+       ],
+       "boundary": 0,
+       "signed_different_content": true,
+       "signature_verified": false
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（chain_hash_mismatch）：layer 0 signed different content than it received (bytes mode claimed, response_hash != child_hash)",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S09",
+   "name": "网关改内容（重签）",
+   "note": "Same family as S08 with a content tamper target (cf. S08/S09).",
+   "runs": [
+    {
+     "label": "content altered + re-signed, bytes seal",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "chain_hash_mismatch",
+      "message": "layer 0 signed different content than it received (bytes mode claimed, response_hash != child_hash)",
+      "depth": 2,
+      "response_hash": "sha256:fecc21ec409d8490e54ddc343aa7ae7eebada444c9e9b14f6c84d75197e9b861",
+      "layers": [],
+      "attribution": {
+       "verdict": "relay",
+       "evidence": "第 0 层 child_hash 与其 response_hash 不符（同 bytes 模式可比）——该层签名覆盖了与其所收不同的内容 → 证据指向第 0 层（relay）［需审计锚定］",
+       "matches": [
+        true,
+        false
+       ],
+       "boundary": 0,
+       "signed_different_content": true,
+       "signature_verified": false
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（chain_hash_mismatch）：layer 0 signed different content than it received (bytes mode claimed, response_hash != child_hash)",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S10",
+   "name": "网关只追加签名",
+   "note": "Body bytes unchanged; the alias lives only in the signed envelope (requested_model).",
+   "runs": [
+    {
+     "label": "append-only relay signature, requested_model in envelope only",
+     "rc": 0,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 2,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "Qwen3-0.6B",
+        "requested_model": "qwen3-0.6b-alias",
+        "issued_at": 1796574840,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S11",
+   "name": "重签模式（parent 篡改）",
+   "note": "parent is signed content: swapping it without the upstream key breaks layer verification.",
+   "runs": [
+    {
+     "label": "clean 2-hop re-sign chain",
+     "rc": 0,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 2,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574840,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    },
+    {
+     "label": "outermost parent swapped (envelope re-signed over the swap)",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "chain_mismatch",
+      "message": "nonce/client_digest/request_hash differ across layers",
+      "depth": 2,
+      "response_hash": null,
+      "layers": [],
+      "attribution": null,
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（chain_mismatch）：nonce/client_digest/request_hash differ across layers",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S12",
+   "name": "网关冒充后端",
+   "note": "Run A: §16 strip detection — verify.py takes the strictest of the caller's expected_min_depth and the registry's expected_hop_count (verify.py:564-572); depth 1 < 2 → chain_truncated (content itself is untouched, so no hash mismatch fires first). Run B: a relay-role envelope without parent fails validate_envelope first (F4 ordering) → invalid_envelope, never reaching strip detection.",
+   "runs": [
+    {
+     "label": "outermost envelope stripped; registry declares expected_hop_count=2",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "chain_truncated",
+      "message": "chain depth 1 < declared minimum 2",
+      "depth": 1,
+      "response_hash": null,
+      "layers": [],
+      "attribution": null,
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（chain_truncated）：chain depth 1 < declared minimum 2",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    },
+    {
+     "label": "parentless relay envelope claiming to be the backend",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "invalid_envelope",
+      "message": "relay envelope missing parent",
+      "depth": 0,
+      "response_hash": null,
+      "layers": [],
+      "attribution": null,
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（invalid_envelope）：relay envelope missing parent",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S13",
+   "name": "多层重签",
+   "note": "All layers seal the same body hash → attribution origin (chain display data for the UI).",
+   "runs": [
+    {
+     "label": "3-layer chain gateway2→gateway1→origin",
+     "rc": 0,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 3,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-b",
+        "key_id": "b7930d6b9678bdda",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574841,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574840,
+        "status": "pass"
+       },
+       {
+        "index": 2,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S14",
+   "name": "链断裂",
+   "note": "🔴 parent 验签失败 — the middle envelope's signature no longer covers its content.",
+   "runs": [
+    {
+     "label": "middle layer tampered, outer re-signed over the tamper",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "bad_signature_i",
+      "message": "layer 1 signature verification failed",
+      "depth": 3,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-b",
+        "key_id": "b7930d6b9678bdda",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574841,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "evil-model",
+        "requested_model": null,
+        "issued_at": 1796574840,
+        "status": "fail"
+       },
+       {
+        "index": 2,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": false
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（bad_signature_i）：layer 1 signature verification failed",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S15",
+   "name": "超深嵌套",
+   "note": "§6 step 2: depth_exceeded when the chain is longer than max_depth.",
+   "runs": [
+    {
+     "label": "9-layer chain, default max_depth=8",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "depth_exceeded",
+      "message": "chain exceeds 8 envelopes",
+      "depth": 0,
+      "response_hash": null,
+      "layers": [],
+      "attribution": null,
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（depth_exceeded）：chain exceeds 8 envelopes",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S16",
+   "name": "fallback（允许）",
+   "note": "§14 strict whitelist enforcement (verify.py per-layer check, ADR-028 D3): declared-only — a relay that declares upstreams_allowed must have every fallback target inside the list; violation → policy_violation (red, block). The old single-run S16 tested only the in-whitelist shape with no enforcement point existing (F7); both shapes are now covered.",
+   "runs": [
+    {
+     "label": "fallback to a whitelisted upstream (upstreams_allowed declared)",
+     "rc": 0,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 2,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "backup-model-7b",
+        "requested_model": "Qwen3-0.6B",
+        "issued_at": 1796574840,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "origin",
+        "deployment_id": "backup-dep",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "backup-model-7b",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    },
+    {
+     "label": "fallback to a NON-whitelisted upstream (§14 violation)",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "policy_violation",
+      "message": "layer 0 declares upstreams_allowed=['backup-dep'] (§14) but fell back [self-reported: requested_model != model] to origin 'rogue-dep' — not whitelisted",
+      "depth": 2,
+      "response_hash": "sha256:2a5bb095be10d5c4c38e51182542655d515829e3d2001db21f9cc1f45c0c24ab",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "rogue-model-7b",
+        "requested_model": "Qwen3-0.6B",
+        "issued_at": 1796574840,
+        "status": "fail"
+       },
+       {
+        "index": 1,
+        "role": "origin",
+        "deployment_id": "rogue-dep",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "rogue-model-7b",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": false
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（policy_violation）：layer 0 declares upstreams_allowed=['backup-dep'] (§14) but fell back [self-reported: requested_model != model] to origin 'rogue-dep' — not whitelisted",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S17",
+   "name": "中转投毒",
+   "note": "relay.py refuses to BUILD a bytes-mode envelope whose response_hash ≠ child_hash (defense in depth at the relay); the matrix hand-builds the deviant envelope a non-compliant gateway would emit (§5.2bis/7g must catch it client-side). The honest outer relay-b re-signs over the poisoned content and is NOT fingered; relay-b's registry entry is exercised. 🔴 + 归因责任方 = 中间跳 relay-a.",
+   "runs": [
+    {
+     "label": "poisoned MIDDLE hop (relay-a) under honest outer hop (relay-b): block + finger relay-a",
+     "rc": 1,
+     "verdict": {
+      "status": "invalid",
+      "severity": "red",
+      "code": "chain_hash_mismatch",
+      "message": "layer 1 signed different content than it received (bytes mode claimed, response_hash != child_hash)",
+      "depth": 3,
+      "response_hash": "sha256:fecc21ec409d8490e54ddc343aa7ae7eebada444c9e9b14f6c84d75197e9b861",
+      "layers": [],
+      "attribution": {
+       "verdict": "relay",
+       "evidence": "第 1 层 child_hash 与其 response_hash 不符（同 bytes 模式可比）——该层签名覆盖了与其所收不同的内容 → 证据指向第 1 层（relay）［需审计锚定］",
+       "matches": [
+        true,
+        true,
+        false
+       ],
+       "boundary": 1,
+       "signed_different_content": true,
+       "signature_verified": false
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "链验证失败（chain_hash_mismatch）：layer 1 signed different content than it received (bytes mode claimed, response_hash != child_hash)",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S18",
+   "name": "源头投毒",
+   "note": "Full chain matches → attribution origin (weight anchoring localizes the deployment).",
+   "runs": [
+    {
+     "label": "honest chain over origin-produced wrong content",
+     "rc": 0,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 2,
+      "response_hash": "sha256:fecc21ec409d8490e54ddc343aa7ae7eebada444c9e9b14f6c84d75197e9b861",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574840,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "origin",
+       "evidence": "内容就是 origin 签发的内容 → 证据指向 origin［责任认定需审计锚定］",
+       "matches": [
+        true,
+        true
+       ],
+       "boundary": null,
+       "signed_different_content": false,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": false,
+       "reason": "",
+       "hop": null
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  },
+  {
+   "id": "S19",
+   "name": "恶意中转边界篡改（C1）",
+   "note": "ADR-031 child_content_hash anchor: the hop honestly recorded jcs(RESP) (what it received) but signed jcs(DIRTY) — the client recomputes digest(jcs, final body) per jcs relay and attributes the divergence to that hop. Closes the P1-1/C1 boundary hole; honest mixed chains are unaffected because jcs is content-preserving, so digest(jcs, F) == child_content_hash holds on every honest jcs relay.",
+   "runs": [
+    {
+     "label": "malicious jcs relay over bytes origin: tamper + faithful re-sign → block + finger relay-a",
+     "rc": 1,
+     "verdict": {
+      "status": "valid",
+      "severity": "green",
+      "code": null,
+      "message": "signature chain valid",
+      "depth": 2,
+      "response_hash": "sha256:6c922078e52ceced1cd105267021b03a47045f663271c29b1c5ac2b4c23af3ce",
+      "layers": [
+       {
+        "index": 0,
+        "role": "relay",
+        "deployment_id": "relay-a",
+        "key_id": "c15835b2bd83ae4d",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574840,
+        "status": "pass"
+       },
+       {
+        "index": 1,
+        "role": "origin",
+        "deployment_id": "origin-demo",
+        "key_id": "9064b45b3e0fb33b",
+        "model": "Qwen3-0.6B",
+        "requested_model": null,
+        "issued_at": 1796574839,
+        "status": "pass"
+       }
+      ],
+      "attribution": {
+       "verdict": "relay",
+       "evidence": "第 0 层 child_content_hash 与 digest(本层模式, 最终内容) 不符（同模式重算，ADR-031）——该层签名覆盖了与其所收不同的内容 → 证据指向第 0 层（relay）［需审计锚定］",
+       "matches": [
+        true,
+        false
+       ],
+       "boundary": 0,
+       "signed_different_content": true,
+       "signature_verified": true
+      },
+      "request_binding": {
+       "client_sent_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_client_digest": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "envelope_request_hash": "sha256:541c473e1bbc75db2d36b99381de7b844f756ac0f37e16f31e399be8c5e7c018",
+       "echo_matches_sent": true,
+       "strict_mode": false
+      },
+      "policy": {
+       "block": true,
+       "reason": "内容在第 0 跳被改动（归因证据）；链其余部分密码学有效",
+       "hop": 0
+      }
+     },
+     "fails": [],
+     "pass": true
+    }
+   ],
+   "pass": true
+  }
+ ]
+}

@@ -1,0 +1,15 @@
+{
+  "note": "Frozen example capture. Verify with --now at (or within 300s of) the outermost issued_at — the §6 step 7b time window applies.",
+  "model": "Qwen3-0.6B",
+  "nonce": "f0e9d8c7b6a594837261504f3e2d1c0b",
+  "issued_at_base": 1796558400,
+  "outermost_issued_at": 1796558402,
+  "outermost_issued_at_iso": "2026-12-06T12:00:02Z",
+  "request_sha256": "sha256:49129bdac7654885ba42c0993e3318f3bf0bc097ab2c5e4c47ff8d7cd193cb2d",
+  "response_sha256": "sha256:c66e7d166edb4471909daff3cb16b9338f668eb138de47d337dc1550fafe6110",
+  "hops_outermost_first": [
+    "relay-2-demo",
+    "relay-1-demo",
+    "origin-demo"
+  ]
+}

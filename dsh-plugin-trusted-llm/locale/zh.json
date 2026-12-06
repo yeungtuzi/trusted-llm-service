@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "可信 LLM 签名验证",
+    "description": "注册一个 trusted-openai 提供方：每个请求都签名，每个响应都对照密钥注册表用 trusted-llm-service 的 Python 验签器离线验证；签名链无效或被客户端策略拦截的响应一律阻断。v1 限制：仅支持非流式、仅文本内容块，且 baseURL 必须直连已签名的中继或源站（不能经过 litellm 跳）。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,34 @@
+# .gitignore — secrets & regenerable artifacts
+
+# --- Secrets & local state (never commit; scrub gate: tools/) ---
+# Public SPKI PEMs (*.pub.pem) are safe to commit (ADR-022 #2); private keys never.
+*.pem
+!*.pub.pem
+*.key
+keys/
+state/
+.env
+.env.*
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Regenerable runtime evidence (examples/ keeps templates) ---
+live_chain_v07_evidence*.json
+probe_*.log
+
+# --- Editors / OS ---
+*.swp
+.DS_Store
+
+# --- Patch / tooling artifacts ---
+*.orig
+*.rej
+node_modules/
+ietf/*.html

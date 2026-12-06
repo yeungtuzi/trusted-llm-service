@@ -1,0 +1,2004 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE rfc [
+  <!ENTITY nbsp "&#160;">
+]>
+<rfc version="3" category="info" ipr="trust200902"
+     docName="draft-liu-trusted-llm-signatures-00"
+     submissionType="IETF" tocInclude="true" sortRefs="true"
+     symRefs="true">
+  <front>
+    <title abbrev="Trusted LLM Signatures">Trusted LLM Response Signatures</title>
+    <seriesInfo name="Internet-Draft"
+                value="draft-liu-trusted-llm-signatures-00"/>
+    <author initials="F." fullname="Feng Liu" surname="Liu">
+      <organization>China OSS (Open Source Software) Promotion Union</organization>
+      <address>
+        <postal>
+          <country>China</country>
+        </postal>
+        <email>dahema@me.com</email>
+      </address>
+    </author>
+    <date year="2026" month="December" day="7"/>
+    <area>Security</area>
+    <keyword>LLM</keyword>
+    <keyword>response signing</keyword>
+    <keyword>provenance</keyword>
+    <keyword>Ed25519</keyword>
+    <keyword>JCS</keyword>
+    <keyword>HTTP</keyword>
+    <abstract>
+      <t>LLM inference responses frequently traverse multiple network
+hops -- API gateways, reverse proxies, and inference relays -- before
+reaching the client. Any hop can silently alter the content:
+substituting a different model, tampering with the answer, or answering
+a substituted request. This document specifies a wire protocol for
+multi-hop LLM response signing. Each hop that handles an LLM response
+emits an Ed25519 signature envelope bound to the response content, the
+request it answers, and that hop's identity in an out-of-band registry.
+Envelopes nest through <tt>parent</tt> links, forming a chain from the
+outermost relay to the innermost generator (origin). Two hash modes --
+byte-exact sealing (<tt>bytes</tt>) and canonical-JSON content
+anchoring (<tt>jcs</tt>) -- allow chains to traverse gateways that
+legitimately re-serialize responses, while mandatory per-hop receipt
+anchors (<tt>child_hash</tt>, <tt>child_content_hash</tt>) keep
+content divergence attributable and client-blockable. This document
+specifies the envelope format, canonicalization profile, signing
+inputs, client verification algorithm, error codes, streaming
+aggregation, registry records, relay contract, fallback semantics,
+privacy and security considerations, client display and mandatory
+block policy, and signing-policy declarations. A reference
+implementation, protocol test vectors, and an attack matrix accompany
+this document.</t>
+    </abstract>
+  </front>
+  <middle>
+    <section anchor="introduction">
+      <name>Introduction</name>
+      <section anchor="problem-statement">
+        <name>Problem Statement</name>
+        <t>An LLM inference deployment is rarely a single machine
+reachable directly by its clients. A typical production topology places
+the inference engine (which actually runs the model weights -- the
+<strong>origin</strong>) behind one or more intermediate hops:
+load-balancing API gateways, LiteLLM-class protocol proxies, reverse
+proxies, and customer-facing relays. Each hop terminates and re-emits
+the HTTP response; some deserialize and re-serialize the JSON body,
+some inject provider-specific fields, and some route requests to
+different upstream deployments.</t>
+        <t>Without cryptographic evidence, the client cannot answer
+basic questions about the response it just received:</t>
+        <ul>
+          <li>Which deployment (which weights, which engine build)
+actually produced this content?</li>
+          <li>Was the content modified by any intermediate hop --
+silently downgraded to a smaller model, filtered, or tampered
+with?</li>
+          <li>Does the response actually answer the request that was
+sent, or did an intermediate hop substitute a different request?</li>
+          <li>If the content is wrong, which hop is responsible?</li>
+        </ul>
+        <t>Existing IETF work addresses related ground -- provenance seals
+for model artifacts, attestation receipts for inference decisions, and
+general HTTP message signatures -- but a response crossing multiple
+signing-relevant hops through JSON-re-serializing gateways needs a
+portable nested <em>chain</em>: each hop <bcp14>MUST</bcp14> be able
+to endorse what it emitted without altering what upstream hops signed,
+and the client <bcp14>MUST</bcp14> be able to verify the whole chain
+offline. That is the scope of this document.</t>
+      </section>
+      <section anchor="solution-overview">
+        <name>Solution Overview</name>
+        <t>The protocol defines a <strong>signature chain</strong>
+carried in the LLM response body (or, for direct connections, in a
+response header):</t>
+        <ul>
+          <li>Each hop emits one <strong>envelope</strong>: an Ed25519
+signature (<xref target="RFC8032"/>) over a canonical JSON structure
+binding <tt>deployment_id</tt>, <tt>role</tt>, <tt>model</tt>,
+request digests, a session-bound <tt>nonce</tt>, a response content
+hash, and an issuance timestamp.</li>
+          <li>Envelopes <strong>nest</strong> through a <tt>parent</tt>
+field: a re-signer moves the upstream envelope verbatim into
+<tt>parent</tt> and replaces the top-level signature slot with its
+own. The chain is a linked list from the outermost relay (E0, closest
+to the client) to the innermost origin (Ek), with a default maximum
+depth of 8.</li>
+          <li>A <strong>registry</strong> (<xref target="registry-record"/>)
+binds each <tt>deployment_id</tt> to its signing keys (<tt>key_id</tt>
+-> SPKI pin), role, and declared policy. Verification requires every
+<tt>key_id</tt> to exist in the registry record of the layer that names
+it; online resolution and trust-on-first-use (TOFU) are forbidden.</li>
+          <li><strong>Two hash modes</strong> reconcile byte-exactness
+with gateway reality: <tt>bytes</tt> seals the exact response bytes
+(strongest guarantee; used for origin-direct and byte-faithful links),
+while <tt>jcs</tt> anchors the <em>content</em> via an RFC 8785
+canonicalization profile (used by hops that legitimately re-serialize).
+Each layer declares its mode in a signed field; mixed-mode chains are
+legal and the recommended gateway topology is origin <tt>bytes</tt> +
+relay <tt>jcs</tt>.</li>
+          <li><strong>Mandatory receipt anchors</strong> make tampering
+attributable: every relay signs <tt>child_hash</tt> (the digest of the
+response it <em>received</em>, in the upstream hop's mode) and
+<tt>child_content_hash</tt> (the same received content, digested in
+<em>its own</em> mode). The client recomputes what it can and converts
+same-mode divergence evidence into a <strong>mandatory block</strong>
+(<xref target="attribution-evidence-not-verdict"/>).</li>
+          <li>A <strong>signing-policy declaration</strong>
+(<tt>signs_every_response</tt>), optional per-layer <tt>hop_count</tt>,
+and registry-driven <tt>expected_hop_count</tt> upgrade envelope
+stripping from "undetectable" to "detectable"
+(<xref target="signing-policy-declaration"/>).</li>
+        </ul>
+        <t>Three design principles shape every section:</t>
+        <ol>
+          <li><strong>Honest degradation.</strong> When a layer declares
+<tt>hash_mode: jcs</tt>, the protocol stops claiming byte-level
+fidelity for that layer and claims content equivalence only
+(<xref target="response-hash-hash-mode-dual-mode"/>,
+<xref target="covered-properties-and-honest-boundaries"/>).</li>
+          <li><strong>Evidence, not verdict.</strong> Attribution output
+is evidence about which hop signed different content; final
+responsibility attribution requires out-of-band audit anchoring
+(gateway logs, transparency logs). Without anchoring the protocol
+outputs "unattributable" rather than inventing a responsibility
+interval (<xref target="attribution-evidence-not-verdict"/>).</li>
+          <li><strong>Fail-closed.</strong> Unknown versions, unknown
+fields, unknown keys, lone surrogates, duplicate keys, and missing
+mandatory anchors are hard rejections, never silent degradations
+(<xref target="signature-verification-algorithm-client"/>,
+<xref target="error-codes"/>).</li>
+        </ol>
+        <t>This document specifies wire protocol version <strong>0.7</strong>
+(envelope field <tt>v: 1</tt>).</t>
+      </section>
+      <section anchor="relationship-to-related-work">
+        <name>Relationship to Related Work</name>
+        <t>Four IETF specifications address adjacent ground; this
+document is designed to be read alongside them:</t>
+        <ul>
+          <li><strong>HTTP Message Signatures</strong>
+<xref target="RFC9421"/>: provides general-purpose cryptographic
+signatures over HTTP header fields and content digests. However,
+LLM API proxies routinely terminate HTTP connections, drop upstream
+response headers, and deserialize/re-serialize JSON response bodies.
+An <xref target="RFC9421"/> header signature does not survive
+header-dropping gateways and breaks whenever a gateway reorders JSON
+keys or re-formats whitespace. This protocol therefore places a
+self-contained nested JSON envelope inside the response body when
+crossing gateways, supports content-level <tt>jcs</tt> hashing
+alongside byte-exact <tt>bytes</tt> sealing, and binds hop-by-hop
+receipt anchors (<tt>child_hash</tt>, <tt>child_content_hash</tt>)
+needed for multi-hop provenance attribution.</li>
+          <li><strong>AIRP Provenance Seal and Serving Register</strong>
+<xref target="AIRP"/>: defines a separated provenance seal binding
+model identity to artifacts and a serving register. This document
+borrows the register concept (<xref target="registry-record"/> binds
+deployments to signing keys and policy) and the DNS/DMARC-inspired
+signing-policy analogy (<xref target="signing-policy-declaration"/>),
+but operates per hop on live inference responses rather than artifacts
+at rest.</li>
+          <li><strong>Enforcement Attestation Receipts for AI Inference
+Decisions</strong> <xref target="CHUEAYEN"/>: attests enforcement
+decisions around inference. Both protocols require identical JSON
+canonicalization: <xref target="CHUEAYEN"/> documented a divergence
+between TypeScript (UTF-16 key order) and Python (code-point order)
+verifiers on a non-BMP identifier.
+<xref target="canonicalization"/> therefore pins
+<xref target="RFC8785"/> key ordering by UTF-16 code units and mandates
+shared test vectors.</li>
+          <li><strong>Attested Inference Receipt (AIR): A COSE/CWT
+Profile</strong> <xref target="TSYRULNIKOV"/>: a RATS-style
+attested-inference receipt whose "evidence, not verdict" philosophy is
+adopted in <xref target="attribution-evidence-not-verdict"/>. A
+COSE/CWT encoding of these envelopes is left for future work.</li>
+        </ul>
+      </section>
+      <section anchor="conformance-language">
+        <name>Conformance Language</name>
+        <t>The key words "<bcp14>MUST</bcp14>", "<bcp14>MUST NOT</bcp14>",
+"<bcp14>REQUIRED</bcp14>", "<bcp14>SHALL</bcp14>",
+"<bcp14>SHALL NOT</bcp14>", "<bcp14>SHOULD</bcp14>",
+"<bcp14>SHOULD NOT</bcp14>", "<bcp14>RECOMMENDED</bcp14>",
+"<bcp14>NOT RECOMMENDED</bcp14>", "<bcp14>MAY</bcp14>", and
+"<bcp14>OPTIONAL</bcp14>" in this document are to be interpreted as
+described in BCP 14 (<xref target="RFC2119"/>,
+<xref target="RFC8174"/>) when, and only when, they appear in all
+capitals, as shown here.</t>
+      </section>
+      <section anchor="notation-and-conventions">
+        <name>Notation and Conventions</name>
+        <ul>
+          <li>SHA-256 digests (<xref target="RFC6234"/>) are formatted
+as <tt>sha256:&lt;64 lowercase hex characters&gt;</tt>.</li>
+          <li>The header channel encodes envelopes as unpadded
+base64url (<xref target="RFC4648"/>, Section 5) of UTF-8 JSON
+(<xref target="RFC3629"/>,
+<xref target="generator-envelope-header-channel"/>); the body channel
+carries the envelope as a JSON object (<xref target="RFC8259"/>,
+<xref target="re-signer-envelope-body-channel"/>).</li>
+          <li>The <tt>sig</tt> field for <tt>alg: "ed25519"</tt> is
+the raw 64-byte Ed25519 signature (<xref target="RFC8032"/>) encoded
+as an 86-character unpadded base64url string
+(<xref target="RFC4648"/>, Section 5; no trailing <tt>=</tt>
+padding).</li>
+          <li>"Canonical JSON" means a <strong>profile of</strong>
+RFC 8785 (<xref target="RFC8785"/>, JCS) with the number-domain
+narrowing and parsing constraints disclosed in
+<xref target="canonicalization"/>. Implementations
+<bcp14>MUST NOT</bcp14> substitute language-default serializers.</li>
+          <li>ASCII verdict tokens used throughout this specification:
+<tt>ALLOW</tt> (valid), <tt>WARN</tt> (allow with annotation /
+declared degradation), and <tt>REJECT</tt> (block / fail-closed
+rejection). Per-check display indicators are denoted <tt>PASS</tt>,
+<tt>WARN</tt>, and <tt>FAIL</tt>.</li>
+          <li><tt>issued_at</tt> is integer seconds since the Unix
+epoch; the freshness window is +/- 300 seconds
+(<xref target="signature-verification-algorithm-client"/>).</li>
+          <li>Example values (<tt>qwen3-0.6b</tt>,
+<tt>origin-demo-01</tt>, <tt>relay-demo-01</tt>, key identifiers,
+signatures) are demonstration identifiers and <bcp14>MUST NOT</bcp14>
+be treated as production values or keys.</li>
+        </ul>
+      </section>
+    </section>
+    <section anchor="terminology-and-architecture">
+      <name>Terminology and Architecture</name>
+      <table>
+        <thead>
+          <tr>
+            <th>Term</th>
+            <th>Meaning</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Generator (origin)</strong></td>
+            <td>Inference engine running the model weights; the
+innermost signer (Ek) of the chain.</td>
+          </tr>
+          <tr>
+            <td><strong>Re-signer</strong></td>
+            <td>Relay/gateway that verifies upstream and adds its own
+layer without altering upstream response content.</td>
+          </tr>
+          <tr>
+            <td><strong>Passthrough relay</strong></td>
+            <td>Transparent proxy that may add its own header without
+touching the body or generator envelope.</td>
+          </tr>
+          <tr>
+            <td><strong>Client</strong></td>
+            <td>Endpoint issuing the request and verifying the chain
+(e.g., CLI verifier or agent plugin).</td>
+          </tr>
+          <tr>
+            <td><strong><tt>deployment_id</tt></strong></td>
+            <td>Pseudonymous or opaque deployment identifier (e.g.,
+<tt>origin-demo-01</tt>).</td>
+          </tr>
+          <tr>
+            <td><strong><tt>model</tt></strong></td>
+            <td>Externally visible model label (e.g.,
+<tt>qwen3-0.6b</tt>).</td>
+          </tr>
+          <tr>
+            <td><strong>Trust anchor</strong></td>
+            <td>Out-of-band SPKI SHA-256 pin pre-provisioned in the
+registry on the verifier.</td>
+          </tr>
+          <tr>
+            <td><strong>Chain</strong></td>
+            <td>Linked sequence of <tt>parent</tt> envelopes from
+outermost E0 to innermost origin Ek (depth &lt;= 8).</td>
+          </tr>
+          <tr>
+            <td><strong>Registry</strong></td>
+            <td>Authenticated document binding <tt>deployment_id</tt> to
+(<tt>key_id</tt>, SPKI, <tt>role</tt>, policy); see
+<xref target="registry-record"/>.</td>
+          </tr>
+        </tbody>
+      </table>
+      <t>Request and response flow across the chain:</t>
+      <artwork>
+            request -&gt;               -&gt;              -&gt;
+client  &lt;-  E0 (relay)  &lt;-  E1 (relay)  &lt;-  ...  &lt;-  Ek (origin)
+            outermost                    ...         innermost
+</artwork>
+      <ul>
+        <li>The client forwards the request; the origin computes the
+request binding (<tt>request_hash</tt>,
+<xref target="client-digest-request-hash-nonce"/>) over the request
+bytes it actually received.</li>
+        <li>Each re-signer, before adding its own layer, fully verifies
+the upstream chain (recursing to the origin) and refuses to extend a
+chain whose innermost receipt record does not anchor the body it
+forwards (<xref target="chain-hash-consistency-mandatory"/>,
+<xref target="re-sign-mode"/>).</li>
+        <li>The client verifies from E0 inward: outermost hash
+recomputation, chain expansion along <tt>parent</tt>, per-layer
+registry/signature/time/replay checks
+(<xref target="signature-verification-algorithm-client"/>), then
+renders the chain and applies the mandatory block policy
+(<xref target="attribution-evidence-not-verdict"/>,
+<xref target="chain-display-contract"/>).</li>
+      </ul>
+    </section>
+    <section anchor="envelope-location-and-nesting-rules">
+      <name>Envelope Location and Nesting Rules</name>
+      <section anchor="location-by-role">
+        <name>Location (by Role)</name>
+        <table>
+          <thead>
+            <tr>
+              <th>Role</th>
+              <th>Allowed Location</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Generator (direct)</td>
+              <td>Response header <tt>X-LLM-Signature</tt></td>
+              <td>Does not modify the response body; direct client to
+origin only.</td>
+            </tr>
+            <tr>
+              <td>Generator (relayed)</td>
+              <td>Top-level JSON member <tt>llm_signature</tt></td>
+              <td>Only channel guaranteed to survive header-dropping
+gateways.</td>
+            </tr>
+            <tr>
+              <td>Passthrough relay</td>
+              <td>Own response header only</td>
+              <td>Must not modify body or generator envelope.</td>
+            </tr>
+            <tr>
+              <td>Re-signer</td>
+              <td>Replaces top-level body <tt>llm_signature</tt></td>
+              <td>Moves upstream envelope into <tt>parent</tt>; content
+preserved (re-serialization tolerated only with
+<tt>hash_mode: jcs</tt>).</td>
+            </tr>
+          </tbody>
+        </table>
+        <t>Multi-hop deployments <bcp14>MUST</bcp14> use the body
+channel (<tt>llm_signature</tt>), because gateways drop or overwrite
+upstream response headers. An origin that may sit behind a gateway
+<bcp14>MUST</bcp14> emit its envelope in the top-level
+<tt>llm_signature</tt> member with <tt>role: "origin"</tt> and
+<bcp14>MUST NOT</bcp14> include <tt>parent</tt>, <tt>child_hash</tt>,
+or <tt>child_content_hash</tt>.</t>
+        <t>Note on HTTP header names (<xref target="RFC6648"/>): the
+names <tt>X-LLM-Signature</tt>, <tt>X-LLM-Nonce</tt>, and
+<tt>X-LLM-Request-Digest</tt> are provisional experimental header
+names inherited from early prototyping and used by the reference
+implementation for informational interoperability only. Any future
+Standards-Track specification <bcp14>SHOULD</bcp14> migrate to
+unprefixed names (such as <tt>LLM-Signature</tt>, <tt>LLM-Nonce</tt>,
+and <tt>LLM-Request-Digest</tt>) per <xref target="RFC6648"/>.</t>
+      </section>
+      <section anchor="generator-envelope-header-channel">
+        <name>Generator Envelope (Header Channel)</name>
+        <t>In direct connections, the origin encodes the envelope JSON in
+UTF-8 and transmits it as unpadded base64url in
+<tt>X-LLM-Signature</tt>:</t>
+        <sourcecode>
+X-LLM-Signature: &lt;base64url(UTF-8 JSON, no padding)&gt;
+</sourcecode>
+        <t>Example origin envelope JSON (with a symbolic placeholder for
+the 86-character unpadded base64url Ed25519 signature):</t>
+        <sourcecode type="json">
+{
+  "v": 1,
+  "alg": "ed25519",
+  "key_id": "9f2c1d7a4b8e0f31",
+  "role": "origin",
+  "deployment_id": "origin-demo-01",
+  "model": "qwen3-0.6b",
+  "client_digest": "sha256:5f1c...",
+  "request_hash": "sha256:9b2e...",
+  "nonce": "b3f1a4c09e2d8716a5f0123456789abc",
+  "response_hash": "sha256:8a3d...",
+  "issued_at": 1764891234,
+  "sig": "&lt;86-char unpadded base64url Ed25519 signature&gt;"
+}
+</sourcecode>
+        <t>For example, a valid Ed25519 <tt>sig</tt> over a canonical
+envelope is encoded as the 86-character unpadded base64url string
+<tt>sXoVtBnQmCjVj2FNDw0RwgsEpsUhmQ4JNsPkRpeJNIqY1gbNaSHrse_tdemO7deXx-EuUNAuVoyfgap5Ev2LCA</tt>.</t>
+      </section>
+      <section anchor="re-signer-envelope-body-channel">
+        <name>Re-Signer Envelope (Body Channel)</name>
+        <sourcecode type="json">
+{
+  "id": "chatcmpl-demo",
+  "object": "chat.completion",
+  "model": "qwen3-0.6b",
+  "choices": [ ],
+  "usage": { },
+  "llm_signature": {
+    "v": 1,
+    "alg": "ed25519",
+    "key_id": "relay-demo-01-k1",
+    "role": "relay",
+    "deployment_id": "relay-demo-01",
+    "model": "qwen3-0.6b",
+    "requested_model": "qwen3-0.6b",
+    "client_digest": "sha256:...",
+    "request_hash": "sha256:...",
+    "nonce": "...",
+    "response_hash": "sha256:...",
+    "issued_at": 1764891235,
+    "hash_mode": "jcs",
+    "child_hash": "sha256:...",
+    "child_content_hash": "sha256:...",
+    "parent": "&lt;canonical_json(upstream_envelope)&gt;",
+    "sig": "&lt;86-char unpadded base64url Ed25519 signature&gt;"
+  }
+}
+</sourcecode>
+        <t><strong>Wire format note:</strong> <tt>parent</tt>
+<bcp14>MUST</bcp14> be a canonical UTF-8 JSON string (not a nested
+JSON object). Furthermore, the string itself <bcp14>MUST</bcp14> already
+be in JCS canonical form: decoding it and re-canonicalizing it
+<bcp14>MUST</bcp14> yield the exact same UTF-8 string byte for byte. Any
+non-canonical encoding differing in whitespace, key order, or number
+formatting <bcp14>MUST</bcp14> be rejected with
+<tt>invalid_envelope</tt>.</t>
+      </section>
+      <section anchor="constraints">
+        <name>Constraints</name>
+        <ul>
+          <li><tt>role</tt> <bcp14>MUST</bcp14> be <tt>origin</tt> or
+<tt>relay</tt>.</li>
+          <li><tt>parent</tt> is <bcp14>REQUIRED</bcp14> when
+<tt>role=relay</tt> (canonical JSON string) and
+<bcp14>MUST NOT</bcp14> appear when <tt>role=origin</tt>.</li>
+          <li>Nesting depth <bcp14>MUST NOT</bcp14> exceed 8 layers by
+default (configurable); exceeding the maximum is rejected with
+<tt>depth_exceeded</tt>.</li>
+          <li><tt>requested_model</tt> is <bcp14>OPTIONAL</bcp14> on
+relays and records the client-requested alias inside the envelope; it
+<bcp14>MUST NOT</bcp14> alter response body content.</li>
+          <li>The response body <bcp14>MUST NOT</bcp14> have content
+fields added, removed, or modified other than replacing top-level
+<tt>llm_signature</tt>. Serialization-only changes are permitted only on
+hops declaring <tt>hash_mode: jcs</tt>.</li>
+          <li>Top-level <tt>llm_signature</tt> <bcp14>MUST</bcp14> appear
+at most once; re-signers replace it with their own envelope while
+nesting the previous envelope inside <tt>parent</tt>.</li>
+        </ul>
+      </section>
+    </section>
+    <section anchor="canonicalization">
+      <name>Canonicalization</name>
+      <t>This protocol uses a strict profile of JSON Canonicalization
+Scheme (<xref target="RFC8785"/>, JCS). All implementations
+<bcp14>MUST</bcp14> adhere to these rules:</t>
+      <ol>
+        <li>Input and output are UTF-8 (<xref target="RFC3629"/>)
+without BOM; the envelope top level <bcp14>MUST</bcp14> be a JSON
+object (<xref target="RFC8259"/>).</li>
+        <li>Object member keys are sorted in ascending order by
+<strong>UTF-16 code units</strong> per <xref target="RFC8785"/>
+Section 3.2.3 (never Unicode code points or locale collation).</li>
+        <li>Separators are <tt>,</tt> and <tt>:</tt> with no extra
+whitespace.</li>
+        <li>Strings follow <xref target="RFC8785"/> escaping rules;
+non-ASCII scalar characters are serialized directly in UTF-8 without
+<tt>\uXXXX</tt> escaping.</li>
+        <li>Numbers serialize per ECMAScript <tt>Number::toString</tt>
+(<xref target="RFC8785"/>), with no leading zeros on integers;
+<tt>NaN</tt> and <tt>Infinity</tt> <bcp14>MUST</bcp14> be rejected.
+<tt>-0</tt> normalizes to <tt>0</tt> per <xref target="RFC8785"/>
+Appendix B. Values outside the IEEE 754 safe integer range
+(+/- (2^53 - 1)) or requiring exponential notation <bcp14>MUST</bcp14> be
+rejected with <tt>jcs_error</tt>. Timestamp fields such as
+<tt>issued_at</tt> are integers (&lt;= 2^53).</li>
+        <li>Duplicate object keys <bcp14>MUST</bcp14> be rejected (never
+last-one-wins). Invalid UTF-8 byte sequences and lone UTF-16
+surrogates (<tt>U+D800</tt> through <tt>U+DFFF</tt>, whether in raw
+UTF-8 or escaped <tt>\uD800</tt>.. <tt>\uDFFF</tt> form)
+<bcp14>MUST</bcp14> be rejected with <tt>jcs_error</tt> by both the
+strict wire JSON parser and the canonicalizer. Implementations
+<bcp14>MUST NOT</bcp14> rely on permissive language-default JSON
+deserializers.</li>
+        <li><tt>null</tt> values are preserved; omitted optional fields
+are not serialized.</li>
+      </ol>
+      <t><strong>Profile restrictions relative to RFC 8785:</strong>
+This document narrows <xref target="RFC8785"/> in two explicit ways to
+guarantee byte-exact interoperability across languages: (1) it rejects
+exponential notation and integers outside +/- (2^53 - 1) with
+<tt>jcs_error</tt>, and (2) it specifies strict parsing rules
+(duplicate keys, invalid UTF-8, and lone surrogates rejected), whereas
+<xref target="RFC8785"/> leaves parsing to the caller. Both the
+in-domain numeric boundary case (<tt>tiny_decimal_ecma</tt>:
+<tt>1e-5</tt> -&gt; <tt>0.00001</tt>) and all rejection cases are
+verified by shared vectors (<xref target="appendix-a-protocol-test-vectors"/>)
+and unit tests. As documented in <xref target="CHUEAYEN"/>, sorting keys
+by code point rather than UTF-16 code units fails on non-BMP keys, so
+shared non-BMP vectors are <bcp14>REQUIRED</bcp14>.</t>
+    </section>
+    <section anchor="signing-input">
+      <name>Signing Input</name>
+      <sourcecode>
+sign_input = canonical_json({
+  v, alg, key_id, role, deployment_id, model,
+  [requested_model],    // only when relay and present
+  client_digest, request_hash, nonce, response_hash, issued_at,
+  [hash_mode],          // bytes (default, omitted) | jcs
+  [child_hash],         // required for relay; forbidden on origin
+  [child_content_hash], // required for relay; forbidden on origin
+  [parent],             // relay only; canonical string
+  [hop_count],          // optional: chain depth >= 1 at signing
+  [chain_tip]           // optional: 'sha256:&lt;64 hex&gt;'
+})
+</sourcecode>
+      <ul>
+        <li><strong>Closed field whitelist:</strong> Only the fields
+listed above plus <tt>sig</tt> (excluded from <tt>sign_input</tt>) are
+permitted at the top level of an envelope. Any unknown top-level field
+<bcp14>MUST</bcp14> trigger <tt>REJECT(unknown_field)</tt>. Origin
+envelopes <bcp14>MUST NOT</bcp14> carry <tt>parent</tt>,
+<tt>child_hash</tt>, or <tt>child_content_hash</tt>.</li>
+        <li><strong>Explicit algorithm selection:</strong> The signing
+algorithm is determined solely by <tt>v</tt> and <tt>alg</tt>.
+Implementations <bcp14>MUST NOT</bcp14> infer algorithms from key or
+signature length. Unsupported versions or algorithms
+<bcp14>MUST</bcp14> trigger <tt>REJECT(unsupported)</tt>. For
+<tt>alg: "ed25519"</tt>, <tt>sig</tt> <bcp14>MUST</bcp14> decode via
+unpadded base64url (<xref target="RFC4648"/>, Section 5) to exactly 64
+raw bytes (<xref target="RFC8032"/>); malformed base64url or wrong
+length fails verification.</li>
+        <li><tt>request_hash</tt> is computed by the origin over the
+request body bytes it received (<xref target="client-digest-request-hash-nonce"/>)
+and forwarded unchanged by relays.</li>
+        <li><tt>hash_mode</tt> takes values <tt>bytes</tt> or
+<tt>jcs</tt>; missing means <tt>bytes</tt>. Invalid values trigger
+<tt>REJECT(unsupported)</tt>. Because <tt>hash_mode</tt> is inside the
+signed input, implementations <bcp14>MUST</bcp14> omit the field when
+using <tt>bytes</tt> rather than writing <tt>"hash_mode":"bytes"</tt>
+so canonical signatures match.</li>
+        <li><tt>child_hash</tt> is <bcp14>REQUIRED</bcp14> on every
+relay and equals the upstream envelope's <tt>response_hash</tt>
+computed in the upstream hop's <tt>hash_mode</tt>.</li>
+        <li><tt>child_content_hash</tt> is <bcp14>REQUIRED</bcp14> on
+every relay and equals the SHA-256 digest of the received body (with
+<tt>llm_signature</tt> stripped) computed in <em>this relay's own</em>
+declared <tt>hash_mode</tt>. Origins <bcp14>MUST NOT</bcp14> include
+it; a relay omitting it <bcp14>MUST</bcp14> be rejected with
+<tt>child_content_hash_missing</tt>.</li>
+        <li><tt>hop_count</tt> and <tt>chain_tip</tt> are optional
+stripping-detection fields inside <tt>sign_input</tt>. Format violations
+(non-integer or <tt>hop_count &lt; 1</tt>, or malformed
+<tt>chain_tip</tt>) <bcp14>MUST</bcp14> be rejected with
+<tt>invalid_envelope</tt>. Whenever <tt>hop_count</tt> is present on
+layer <tt>i</tt>, verifiers <bcp14>MUST</bcp14> verify
+<tt>hop_count == len(chain) - i</tt> (shortfall -&gt;
+<tt>REJECT(chain_truncated)</tt>; other mismatch -&gt;
+<tt>REJECT(invalid_envelope)</tt>). <tt>chain_tip</tt> remains
+optional/reserved for chain-head commitments, while default reference
+generators rely on registry-driven <tt>expected_hop_count</tt>
+(<xref target="signing-policy-declaration"/>).</li>
+      </ul>
+    </section>
+    <section anchor="hash-definitions">
+      <name>Hash Definitions</name>
+      <section anchor="client-digest-request-hash-nonce">
+        <name>client_digest, request_hash, and nonce</name>
+        <t>Client requests carry the following provisional headers
+(<xref target="RFC6648"/>):</t>
+        <sourcecode>
+X-LLM-Nonce:          &lt;32 lowercase hex, unique per request&gt;
+X-LLM-Request-Digest: sha256:&lt;client-sent request body bytes&gt;
+</sourcecode>
+        <ul>
+          <li><tt>client_digest</tt> (echo, client intent): echoed by
+the origin from <tt>X-LLM-Request-Digest</tt> so the client verifies
+the response corresponds to its sent request even if a relay legitimately
+rewrote request parameters.</li>
+          <li><tt>request_hash</tt> (origin-computed request binding):
+computed by the origin via SHA-256 (<xref target="RFC6234"/>) over the
+actual request body bytes the origin received, passed through unchanged
+by relays. <tt>client_digest</tt> and <tt>request_hash</tt>
+<bcp14>MAY</bcp14> legitimately differ when a gateway rewrites
+requests; verifiers <bcp14>MUST NOT</bcp14> equate them by default. An
+opt-in strict mode (<tt>strict_request_binding</tt>) checks
+<tt>request_hash == sha256(request_body)</tt> and rejects mismatches
+with <tt>request_mismatch</tt>. Verifiers <bcp14>SHOULD</bcp14> display
+all three digests (local request digest, <tt>client_digest</tt>, and
+<tt>request_hash</tt>).</li>
+          <li><tt>nonce</tt>: session/request binding; all layers in a
+chain <bcp14>MUST</bcp14> carry the identical 32-character lowercase hex
+value generated by the client with at least 128 bits of cryptographic
+entropy. Replay caches are scoped by <tt>(key_id, nonce)</tt> and
+<bcp14>MUST</bcp14> retain entries for at least the freshness window
+(+/- 300 s) after <tt>issued_at</tt>.</li>
+        </ul>
+      </section>
+      <section anchor="response-hash-hash-mode-dual-mode">
+        <name>response_hash (hash_mode Dual Mode)</name>
+        <t>Each layer declares how its <tt>response_hash</tt> was
+computed via <tt>hash_mode</tt> (default <tt>bytes</tt>).</t>
+        <section anchor="mode-bytes-default-strongest">
+          <name>Mode bytes (Default -- Strongest)</name>
+          <sourcecode>
+response_hash = sha256(
+  raw UTF-8 response body bytes with only the single
+  top-level llm_signature member stripped at the byte level
+)
+</sourcecode>
+          <ul>
+            <li><strong>Deterministic byte-level stripping and strict
+object scan:</strong> Implementations <bcp14>MUST</bcp14> scan the entire
+top-level JSON object rather than stopping immediately after locating
+<tt>llm_signature</tt>. Duplicate top-level keys (including duplicate
+<tt>llm_signature</tt>) <bcp14>MUST</bcp14> be rejected with
+<tt>invalid_envelope</tt>, and trailing non-whitespace bytes after the
+closing <tt>}</tt> <bcp14>MUST</bcp14> be rejected with
+<tt>encoding_error</tt>. Only the exact top-level <tt>llm_signature</tt>
+key/value span and at most one adjacent comma are excised; all other
+whitespace and bytes enter SHA-256 verbatim. Implementations
+<bcp14>MUST NOT</bcp14> re-serialize before hashing in <tt>bytes</tt>
+mode.</li>
+            <li><strong>Bounded content-coding removal:</strong> When HTTP
+<tt>Content-Encoding</tt> (such as <tt>gzip</tt>, <tt>deflate</tt>, or
+<tt>br</tt>, <xref target="RFC9110"/>) is present, both signer and
+verifier <bcp14>MUST</bcp14> decode content codings first to obtain the
+decompressed octets before stripping and hashing. Implementations
+<bcp14>MUST</bcp14> enforce a maximum decompressed output size cap
+(default 32 MiB in the reference implementation) using bounded streaming
+decompression to prevent compression-bomb resource exhaustion;
+malformed streams, unknown encodings, or exceeded size limits
+<bcp14>MUST</bcp14> be rejected with <tt>encoding_error</tt>.</li>
+            <li>Covers every response body field except
+<tt>llm_signature</tt> itself.</li>
+          </ul>
+        </section>
+        <section anchor="mode-jcs-content-anchor-gateway-friendly">
+          <name>Mode jcs (Content Anchor -- Gateway-Friendly)</name>
+          <sourcecode>
+response_hash = sha256(
+  jcs(parsed JSON object with top-level llm_signature removed)
+)
+</sourcecode>
+          <ul>
+            <li>Strips top-level <tt>llm_signature</tt>, canonicalizes
+the remaining JSON object under <xref target="canonicalization"/>, and
+computes SHA-256 over the UTF-8 canonical bytes.</li>
+            <li>Anchors <em>content equivalence</em> rather than byte
+equivalence: key reordering and whitespace changes do not alter the
+hash, whereas any field addition, removal, or value modification
+(including gateway-injected empty containers such as
+<tt>provider_specific_fields: {}</tt>) changes the hash.</li>
+            <li>When a <tt>jcs</tt> hop alters content and re-signs
+faithfully, verification exposes the mismatch via
+<xref target="attribution-evidence-not-verdict"/> (<tt>child_hash !=
+response_hash</tt> or <tt>child_content_hash</tt> mismatch), and the
+client <bcp14>MUST</bcp14> block (<tt>REJECT</tt>). Keeping the old
+hash causes step 7f to fail (<tt>chain_hash_mismatch</tt>). Consecutive
+<tt>bytes</tt> hops reject any content change at chain level in step 7g
+(<tt>chain_hash_mismatch</tt>).</li>
+          </ul>
+        </section>
+        <section anchor="mode-enforcement-rules">
+          <name>Mode Enforcement Rules</name>
+          <ol>
+            <li>Each layer may independently use <tt>bytes</tt> or
+<tt>jcs</tt>; origin <tt>bytes</tt> + relay <tt>jcs</tt> is legal and
+recommended when crossing re-serializing proxies.</li>
+            <li>Verifiers <bcp14>MUST</bcp14> recompute hashes using
+each layer's declared <tt>hash_mode</tt> and <bcp14>MUST NOT</bcp14>
+apply the outermost mode across inner layers.</li>
+            <li>Because <tt>parent</tt> freezes inner envelopes as signed
+canonical strings, no downstream hop can rewrite an upstream
+<tt>hash_mode</tt> or <tt>response_hash</tt>.</li>
+            <li>Honest degradation: <tt>jcs</tt> relinquishes byte-level
+fidelity in favor of gateway compatibility; this tradeoff is disclosed
+in <xref target="covered-properties-and-honest-boundaries"/>.</li>
+          </ol>
+        </section>
+      </section>
+      <section anchor="chain-hash-consistency-mandatory">
+        <name>Chain Hash Consistency (Mandatory)</name>
+        <t>Each <tt>response_hash</tt> is verified immediately downstream
+by the next hop (because upstream raw bytes no longer exist after a
+re-serializing gateway), while the client recomputes only the outermost
+envelope's <tt>response_hash</tt>:</t>
+        <sourcecode>
+Client:
+  H_0 = digest(E0.hash_mode, final_body)
+  require H_0 == E0.response_hash
+  require E0.hash_mode in {bytes, jcs}
+
+Relay before writing E_i:
+  H_up = digest(E_up.hash_mode, received_body_bytes)
+  require H_up == E_up.response_hash   // else REJECT
+  E_i.child_hash = H_up
+  E_i.child_content_hash = digest(E_i.hash_mode, received_body_bytes)
+</sourcecode>
+        <ul>
+          <li>Any assertion failure <bcp14>MUST</bcp14> produce
+<tt>REJECT(chain_hash_mismatch)</tt>.</li>
+          <li>At every <tt>jcs</tt> relay, the client recomputes
+<tt>digest(jcs, final_body)</tt> and compares it against
+<tt>E_i.child_content_hash</tt>; mismatch yields attribution evidence
+pointing to that hop and triggers mandatory client blocking
+(<xref target="attribution-evidence-not-verdict"/>).</li>
+          <li>At every <tt>bytes</tt> relay, the hard invariant
+<tt>response_hash == child_content_hash</tt> is enforced
+(<xref target="signature-verification-algorithm-client"/> step 7g).</li>
+          <li>A relay <bcp14>MUST</bcp14> refuse to extend an upstream
+chain whose innermost relay's <tt>child_content_hash</tt> does not match
+the body being forwarded.</li>
+          <li>Warning: verifiers <bcp14>MUST NOT</bcp14> recompute inner
+layers' <tt>response_hash</tt> using the outermost <tt>hash_mode</tt>;
+compare <tt>child_hash</tt> vs <tt>response_hash</tt> only when both
+share the same <tt>hash_mode</tt>, and rely on
+<tt>child_content_hash</tt> (or <tt>bytes</tt> 7g) across mode
+boundaries.</li>
+        </ul>
+      </section>
+      <section anchor="model-label">
+        <name>Model Label</name>
+        <ul>
+          <li><tt>body.model</tt> is covered by <tt>response_hash</tt>,
+while <tt>envelope.model</tt> is that hop's signed self-claim and does
+not mutually corroborate <tt>body.model</tt>.</li>
+          <li>If a relay alters <tt>body.model</tt> and re-signs
+faithfully, <tt>bytes</tt> hops trigger step 7g
+<tt>chain_hash_mismatch</tt> and <tt>jcs</tt> hops trigger
+<xref target="attribution-evidence-not-verdict"/> attribution plus
+mandatory client blocking.</li>
+          <li>Model downgrade detection depends on anchoring
+<tt>origin.model</tt> against the registry record
+(<xref target="registry-record"/>) and weights manifest policy checks
+(<xref target="error-codes"/>). Clients <bcp14>SHOULD</bcp14> also
+compare and display whether <tt>body.model == origin.model</tt>.</li>
+          <li>Relays set <tt>envelope.model</tt> to the served model and
+<tt>requested_model</tt> to the client's request alias without altering
+the body.</li>
+        </ul>
+      </section>
+    </section>
+    <section anchor="signature-verification-algorithm-client">
+      <name>Signature Verification Algorithm (Client)</name>
+      <t>Inputs: request body bytes <tt>B</tt>, HTTP response bytes and
+metadata <tt>R</tt>, outermost envelope <tt>E0</tt>, trust store
+<tt>T</tt> (registry key bindings and policy), replay cache <tt>C</tt>,
+and verification timestamp <tt>now</tt>.</t>
+      <artwork>
+1. Parse E0; unsupported v or alg -&gt; REJECT(unsupported).
+   Unknown v MUST NOT fall back to older versions.
+2. Expand E0..Ek along parent (k &lt;= max_depth - 1, default max 8):
+   - depth &gt; max_depth -&gt; REJECT(depth_exceeded);
+   - origin carrying parent -&gt; REJECT(invalid_envelope);
+   - duplicate top-level keys or trailing non-WS -&gt; REJECT.
+3. Innermost layer Ek MUST have role=origin;
+   else REJECT(origin_missing).
+4. All layers E0..Ek agree on nonce, client_digest, request_hash;
+   else REJECT(chain_mismatch).
+5. E0.client_digest == sha256(B) and E0.nonce matches client nonce;
+   else REJECT(request_mismatch). In strict mode, also enforce
+   E0.request_hash == sha256(B).
+6. Check every layer's hash_mode in {bytes, jcs};
+   else REJECT(unsupported).
+   Compute H = digest(E0.hash_mode, R);
+   H == E0.response_hash -&gt; else REJECT(chain_hash_mismatch).
+   Do NOT recompute inner response_hash with E0.hash_mode.
+7. For each layer i in 0..k:
+   a. Resolve public key via (deployment_id, key_id) in T;
+      missing -&gt; REJECT(unknown_key_i) (no TOFU/online fetch).
+   b. issued_at in [now - 300, now + 300] and monotonic
+      E0.issued_at &gt;= E1.issued_at &gt;= ... &gt;= Ek.issued_at;
+      else REJECT(stale_i) (no separate time_order code).
+   c. (key_id, nonce) not in C; else REJECT(replay).
+   d. Verify Ed25519 sig over Section 5 input;
+      else REJECT(bad_signature_i).
+   e. If role == relay, require child_hash (else child_hash_missing)
+      and child_content_hash (else child_content_hash_missing).
+   f. If role == relay, require
+      E_i.child_hash == E_{i+1}.response_hash;
+      else REJECT(chain_hash_mismatch).
+   g. If role == relay and hash_mode == bytes, require
+      response_hash == child_content_hash;
+      else REJECT(chain_hash_mismatch).
+   h. If hop_count is present on layer i, require
+      hop_count == (k + 1) - i; if less than expected depth -&gt;
+      REJECT(chain_truncated), else -&gt; REJECT(invalid_envelope).
+8. Check registry deployment/role binding and key valid_until;
+   enforce fallback whitelist (upstreams_allowed) and signing
+   policies (signs_every_response, expected_hop_count). Missing
+   origin -&gt; WARN(deployment_unknown); missing relay or binding
+   mismatch -&gt; REJECT.
+9. Perform attribution analysis (Section 11.2) and mandatory client
+   block check before presenting content as ALLOW.
+</artwork>
+      <t>Failure of any rejection check <bcp14>MUST</bcp14> fail closed.</t>
+    </section>
+    <section anchor="streaming">
+      <name>Streaming</name>
+      <t>This section specifies streaming integrity for OpenAI-compatible
+Server-Sent Events (<xref target="WHATWG-SSE"/>) chat-completion
+streams. The signing construction itself is schema-agnostic over a
+deterministic aggregator: signing and verifying endpoints
+<bcp14>MUST</bcp14> reconstruct byte-exact identical aggregated JSON
+content from the chunk stream.</t>
+      <t><strong>Mode = gateway re-sign:</strong> Passthrough headers or
+custom upstream events are often dropped or rewritten by intermediate
+proxies, so each gateway hop re-signs the aggregated stream it actually
+emits and appends <strong>exactly one</strong> terminal SSE event:</t>
+      <sourcecode>
+event: llm-signature
+data: &lt;canonical envelope JSON (Section 5, no new fields)&gt;
+
+</sourcecode>
+      <ul>
+        <li><strong>Closed-whitelist aggregator:</strong> Both signer and
+verifier aggregate the same deterministic fields (<tt>id</tt>,
+<tt>created</tt>, <tt>model</tt>, <tt>choices[index]</tt> with
+<tt>delta.role</tt>, <tt>delta.content</tt>, <tt>finish_reason</tt>,
+and <tt>usage</tt>), canonicalized via <xref target="canonicalization"/>.
+Gateway-injected metadata never enters the sealed bytes. Stream field
+drift (<tt>id</tt>/<tt>created</tt>/<tt>model</tt> mismatch or
+non-string delta content) raises a client aggregation error and
+<bcp14>MUST NOT</bcp14> produce <tt>ALLOW</tt>.</li>
+        <li><strong>Verification:</strong> Aggregate -&gt; canonicalize
+-&gt; verify via <xref target="signature-verification-algorithm-client"/>.
+Another client presenting a cached seal fails nonce binding with
+<tt>REJECT(request_mismatch)</tt>.</li>
+        <li><strong>Interruption or malformed terminal frames:</strong>
+Missing terminal frame yields <tt>WARN</tt> ("response incomplete"),
+never <tt>ALLOW</tt>. Duplicate or unparseable terminal frames fail
+closed (<tt>REJECT</tt>).</li>
+        <li><strong>Multi-hop streaming:</strong> Each relay sets
+<tt>child_hash</tt> and <tt>child_content_hash</tt> over the
+aggregated content it received and applies the same
+<xref target="attribution-evidence-not-verdict"/> mandatory block
+policy. Per-chunk <tt>prev_hash</tt> chaining remains reserved and is
+not enabled in re-sign mode.</li>
+      </ul>
+    </section>
+    <section anchor="registry-record">
+      <name>Registry Record</name>
+      <sourcecode type="json">
+{
+  "version": 1,
+  "deployments": [
+    {
+      "deployment_id": "origin-demo-01",
+      "role": "origin",
+      "model": "qwen3-0.6b",
+      "weights": {
+        "source": "huggingface",
+        "repo": "Qwen/Qwen3-0.6B",
+        "revision": "&lt;commit sha&gt;",
+        "manifest_sha256": "&lt;file manifest hash&gt;",
+        "file_count": 1,
+        "total_bytes": 1234567890
+      },
+      "engine": {"project": "&lt;engine-repo&gt;", "commit": "&lt;sha&gt;"},
+      "signing_keys": [
+        {
+          "key_id": "origin-demo-01-k1",
+          "alg": "ed25519",
+          "spki_sha256": "&lt;SHA-256 hex of DER SPKI&gt;",
+          "valid_until": "2027-03-05T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "deployment_id": "relay-demo-01",
+      "role": "relay",
+      "model": "qwen3-0.6b",
+      "signs_every_response": true,
+      "expected_hop_count": 2,
+      "upstreams_allowed": ["origin-demo-01"],
+      "signing_keys": [
+        {
+          "key_id": "relay-demo-01-k1",
+          "alg": "ed25519",
+          "spki_sha256": "&lt;SHA-256 hex of DER SPKI&gt;",
+          "valid_until": "2027-03-05T00:00:00Z"
+        }
+      ]
+    }
+  ]
+}
+</sourcecode>
+      <t><strong>Schema rules:</strong> At the deployment level, parsed
+fields are <tt>deployment_id</tt>, <tt>role</tt>, <tt>model</tt>,
+<tt>signing_keys</tt>, <tt>signs_every_response</tt>,
+<tt>expected_hop_count</tt>, <tt>weights</tt>, <tt>engine</tt>, and
+<tt>upstreams_allowed</tt>. <tt>weights</tt> and <tt>engine</tt> are
+informational (client-policy-layer manifest checks do not mutate
+verification error codes). Unparsed fields <bcp14>MUST NOT</bcp14> be
+assumed to have protocol semantics. Local provisioning files may also
+store out-of-band key pointers (e.g., <tt>spki_pem_path</tt>), which are
+local configuration hints rather than wire fields. Key expiration uses
+RFC 3339 timestamps (<xref target="RFC3339"/>) per
+<tt>signing_keys[].valid_until</tt>.</t>
+      <t><tt>manifest_sha256</tt> digests concatenated records formatted as
+<tt>"path\0sha256\0size\n"</tt> sorted ascending by UTF-8 byte order of
+<tt>path</tt>, where <tt>path</tt> is Unicode NFC normalized
+(<xref target="UAX15"/>) with <tt>/</tt> separators and no leading
+<tt>./</tt>, <tt>sha256</tt> is 64 lowercase hex characters, and
+<tt>size</tt> is decimal ASCII byte count without leading zeros.</t>
+      <t><strong>Key binding and SubjectPublicKeyInfo pinning:</strong>
+Each deployment <bcp14>MUST</bcp14> bind <tt>key_id -> (alg,
+spki_sha256, valid_until)</tt>, where <tt>spki_sha256</tt> commits to
+the DER-encoded SubjectPublicKeyInfo (<xref target="RFC5280"/>,
+<xref target="RFC8410"/>). Verifiers <bcp14>MUST</bcp14> look up
+<tt>key_id</tt> strictly under the envelope's <tt>deployment_id</tt>,
+enforce matching <tt>role</tt>, and use the pinned public key; TOFU and
+dynamic key fetching <bcp14>MUST NOT</bcp14> be used. Missing
+<tt>key_id</tt> results in <tt>REJECT(unknown_key_i)</tt>.</t>
+      <t><strong>Registry authenticity and distribution:</strong>
+Because the registry acts as the trust root for SPKI pins, allowed
+upstreams, and signing policies, a verifier's security depends on
+obtaining an authentic registry. The registry <bcp14>MUST</bcp14> be
+provisioned out-of-band or distributed via an authenticated,
+integrity-protected channel (such as a signed manifest or TLS-protected
+distribution tied to an organizational trust anchor; cf.
+<xref target="AIRP"/> Serving Register).</t>
+    </section>
+    <section anchor="error-codes">
+      <name>Error Codes</name>
+      <table>
+        <thead>
+          <tr>
+            <th>Code</th>
+            <th>Meaning</th>
+            <th>Verdict</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><tt>unsupported</tt></td>
+            <td>Unsupported version <tt>v</tt>, algorithm <tt>alg</tt>,
+or <tt>hash_mode</tt> (unknown <tt>v</tt> rejected)</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>unknown_field</tt></td>
+            <td>Unknown top-level field in envelope (closed
+whitelist)</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>invalid_envelope</tt></td>
+            <td>Malformed structure: missing/wrong-type field,
+duplicate top-level body keys, origin with <tt>parent</tt>, relay
+missing <tt>parent</tt>, or inconsistent <tt>hop_count</tt></td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>encoding_error</tt></td>
+            <td>Base64url / UTF-8 decode failure (header or body),
+content-coding decompression failure or cap breach, or trailing
+non-whitespace bytes in body</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>jcs_error</tt></td>
+            <td>Canonicalization failure: duplicate key, invalid UTF-8,
+lone surrogate, or forbidden number representation</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>depth_exceeded</tt></td>
+            <td>Chain depth exceeds max depth (default 8)</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>origin_missing</tt></td>
+            <td>Innermost envelope does not have
+<tt>role=origin</tt></td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>chain_mismatch</tt></td>
+            <td>Layers disagree on <tt>nonce</tt>,
+<tt>client_digest</tt>, or <tt>request_hash</tt></td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>chain_hash_mismatch</tt></td>
+            <td>Outermost hash mismatch, relay <tt>child_hash !=
+inner.response_hash</tt>, <tt>bytes</tt> relay <tt>response_hash !=
+child_content_hash</tt>, or innermost receipt mismatch</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>chain_truncated</tt></td>
+            <td>Chain depth smaller than registry
+<tt>expected_hop_count</tt> or an inner layer's <tt>hop_count</tt></td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>unknown_key_i</tt></td>
+            <td>Layer <tt>i</tt> <tt>key_id</tt> not bound to its
+<tt>deployment_id</tt> in registry</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>stale_i</tt></td>
+            <td>Layer <tt>i</tt> timestamp outside [now +/- 300s] or
+chain monotonicity violated (no separate <tt>time_order</tt> code)</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>replay</tt></td>
+            <td><tt>(key_id, nonce)</tt> already seen in replay
+cache</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>request_mismatch</tt></td>
+            <td><tt>client_digest</tt>/<tt>nonce</tt> mismatch, or strict
+mode <tt>request_hash != sha256(request_body)</tt></td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>bad_signature_i</tt></td>
+            <td>Layer <tt>i</tt> signature verification failed</td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>child_hash_missing</tt></td>
+            <td>Relay envelope missing mandatory <tt>child_hash</tt></td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>child_content_hash_missing</tt></td>
+            <td>Relay envelope missing mandatory mode-tagged receipt
+anchor <tt>child_content_hash</tt></td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>deployment_unknown</tt></td>
+            <td>No registry entry for <tt>deployment_id</tt>:
+<tt>WARN</tt> only for origin; <tt>REJECT</tt> for relays</td>
+            <td>WARN / REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>deployment_mismatch</tt></td>
+            <td>Registry binding mismatch (role/model) or expired
+<tt>signing_keys[].valid_until</tt></td>
+            <td>REJECT</td>
+          </tr>
+          <tr>
+            <td><tt>policy_violation</tt></td>
+            <td>Missing signature when <tt>signs_every_response</tt> is
+declared, or fallback target not in <tt>upstreams_allowed</tt></td>
+            <td>REJECT</td>
+          </tr>
+        </tbody>
+      </table>
+      <t><strong>Note:</strong> Weights/engine manifest mismatches
+produce no wire error code; verification status remains unaffected while
+the client policy layer triggers a block decision
+(<tt>policy.block=true</tt>). Origin <tt>deployment_unknown</tt> is the
+sole <tt>WARN</tt> degradation state; severity is determined by error
+code and layer role.</t>
+    </section>
+    <section anchor="security-considerations">
+      <name>Security Considerations</name>
+      <section anchor="covered-properties-and-honest-boundaries">
+        <name>Covered Properties and Honest Boundaries</name>
+        <t><strong>Covered:</strong> endpoint impersonation; content
+tampering (byte-exact rejection on consecutive <tt>bytes</tt> hops;
+attribution evidence plus mandatory client blocking on <tt>jcs</tt>
+hops and mixed-mode boundaries); replay; model downgrade substitution;
+envelope stripping (via signing policy, <tt>hop_count</tt>, and
+<tt>expected_hop_count</tt>); multi-hop forwarding tampering; gateway
+re-serialization false-alarm elimination (<tt>jcs</tt> mode); and
+origin-side request substitution (<tt>request_hash</tt>).</t>
+        <t><strong>Capability degradation under <tt>jcs</tt>:</strong> A
+layer declaring <tt>hash_mode: jcs</tt> guarantees content equivalence
+only, not byte fidelity. Serialization differences (key ordering,
+whitespace) are tolerated, whereas any content field change (including
+gateway-injected empty containers such as
+<tt>choices[].provider_specific_fields: {}</tt>) changes that hop's
+hash, triggering attribution plus mandatory client blocking unless
+normalized before re-signing. Deployments requiring strict byte
+integrity <bcp14>SHOULD</bcp14> use direct connections or all-
+<tt>bytes</tt> chains.</t>
+        <t><strong>Non-goals (not proven by signatures):</strong></t>
+        <ul>
+          <li>Semantic truth or factual accuracy of model output.</li>
+          <li>Hardware/weights attestation beyond registry claims (an
+origin can sign an untruthful <tt>model</tt> label if its registry
+weights entry is self-reported).</li>
+          <li>Organizational identity beyond key binding in the
+authenticated registry (cf. <xref target="CHUEAYEN"/> Section 8).</li>
+          <li>Protection against prompt reading by an authorized relay,
+full private-key compromise of an endpoint, or client compromise.</li>
+        </ul>
+      </section>
+      <section anchor="attribution-evidence-not-verdict">
+        <name>Attribution: Evidence, Not Verdict</name>
+        <t>Following <xref target="TSYRULNIKOV"/>, attribution output is
+<strong>responsibility-attribution evidence</strong>, not a binding
+verdict. Final legal or operational attribution requires out-of-band
+audit anchoring (gateway logs or transparency logs).</t>
+        <t>For chain <tt>E0..Ek</tt> (<tt>E0</tt> outermost, <tt>Ek</tt>
+origin), compute per-layer <tt>match_i &lt;=&gt; E_i.response_hash ==
+digest(E_i.hash_mode, final_body)</tt> using each layer's own
+<tt>hash_mode</tt>:</t>
+        <table>
+          <thead>
+            <tr>
+              <th>Observation</th>
+              <th>Conclusion (Evidence)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>All true</td>
+              <td>Final content matches origin -&gt; evidence points to
+origin (audit anchoring still needed).</td>
+            </tr>
+            <tr>
+              <td>Some true, some false (<tt>j = max{i : match_i} &lt;
+k</tt>)</td>
+              <td>First endorsing layer from origin side is relay
+<tt>E_j</tt>; inner layers signed different content -&gt; evidence points
+to relay <tt>j</tt>.</td>
+            </tr>
+            <tr>
+              <td>Only <tt>j = k</tt> (origin) matches</td>
+              <td>Final content matches origin -&gt; evidence points to
+origin; mismatched relay hashes are recorded as mode drift or
+anomalies without blaming relays.</td>
+            </tr>
+            <tr>
+              <td>All false</td>
+              <td>Final body not endorsed by any layer -&gt;
+<tt>unattributable</tt> (content untrustworthy).</td>
+            </tr>
+            <tr>
+              <td>Outer layer signed mismatching parent</td>
+              <td>Outer layers <tt>0..j-1</tt> forwarded despite
+mismatch -&gt; marked as violating forwarders.</td>
+            </tr>
+          </tbody>
+        </table>
+        <t><strong>Mode-aware comparison and boundary attribution:</strong>
+Comparing <tt>E_j.child_hash</tt> with <tt>E_j.response_hash</tt> is
+valid only when both shares the same <tt>hash_mode</tt>. Across mode
+boundaries (such as <tt>bytes</tt> origin + <tt>jcs</tt> relay), content
+divergence is instead detected by comparing the client's recomputation
+<tt>digest(jcs, final_body)</tt> against that <tt>jcs</tt> relay's
+mode-tagged <tt>child_content_hash</tt> anchor; a mismatch proves that
+the relay signed content different from what it received
+(<tt>signed_different_content=true</tt>) and requires client blocking.
+If a relay tampered with content while keeping the stale hash and
+inconsistent anchors, the verifier outputs <tt>unattributable</tt> and
+<bcp14>MUST NOT</bcp14> guess a "responsibility interval [j-1, j]"
+(which collusion could exploit).</t>
+        <t><strong>Client mandatory block policy:</strong> Although
+attribution does not downgrade verification-layer validity when a
+re-signing relay faithfully hashes altered content in <tt>jcs</tt>
+mode, clients <bcp14>MUST</bcp14> convert evidence with
+<tt>signed_different_content=true</tt> (either same-mode
+<tt>child_hash != response_hash</tt> or <tt>jcs</tt>
+<tt>child_content_hash</tt> mismatch against <tt>digest(jcs,
+final_body)</tt>) into a client block (<tt>REJECT</tt>), refusing tool
+execution and refusal to present the content as trusted.</t>
+        <t><strong>Disclosed threat-model residual (coordinated lie):</strong>
+Across a <tt>bytes</tt> origin to <tt>jcs</tt> relay boundary, an
+actively adversarial relay holding a valid registered private key can
+modify the response body and fabricate mutually consistent anchors
+(<tt>child_content_hash = response_hash = sha256(jcs(modified_body))</tt>)
+while keeping an honest <tt>child_hash = origin.response_hash</tt>.
+Because downstream verifiers cannot observe the discarded upstream
+raw bytes at the boundary, this coordinated-lie attack by an actively
+malicious boundary relay cannot be detected by the client from
+envelopes alone; mitigating it requires homogeneous chains
+(all-<tt>bytes</tt> or all-<tt>jcs</tt>), origin-side dual
+commitments in a future wire version, or out-of-band audit
+anchoring.</t>
+      </section>
+      <section anchor="key-lifecycle-clock-dependency-and-resource-limits">
+        <name>Key Lifecycle, Clock Dependency, and Resource Limits</name>
+        <ul>
+          <li><strong>Key rotation and revocation:</strong> Rotation is
+additive in <tt>signing_keys[]</tt>. Pre-expiry revocation requires
+updating and refreshing the authenticated registry; short
+<tt>valid_until</tt> horizons bound exposure because this protocol does
+not specify per-signature CRLs/OCSP.</li>
+          <li><strong>Clock dependency:</strong> The +/- 300 s window
+requires synchronized clocks (<tt>issued_at</tt> vs verifier clock);
+skew either rejects valid traffic or widens effective replay windows.
+Participants <bcp14>SHOULD</bcp14> synchronize via NTP, and a client
+whose clock is known unreliable <bcp14>SHOULD</bcp14> treat window
+errors as inconclusive rather than proof of tampering.</li>
+          <li><strong>Replay-cache and size resource limits:</strong>
+Replay caches keyed by <tt>(key_id, nonce)</tt> <bcp14>MUST</bcp14>
+retain entries at least through the 300 s window (using TTL eviction
+without premature eviction) and <bcp14>SHOULD</bcp14> cap maximum
+received payload/envelope sizes and enforce bounded decompression
+(default 32 MiB) to mitigate DoS.</li>
+        </ul>
+      </section>
+    </section>
+    <section anchor="privacy-considerations">
+      <name>Privacy Considerations</name>
+      <t>Signed provenance chains introduce privacy considerations beyond
+message integrity, consistent with <xref target="RFC6973"/>:</t>
+      <section anchor="transport-confidentiality">
+        <name>Transport Confidentiality</name>
+        <t>Signature envelopes provide integrity, authenticity, and
+hop-level provenance only; they do not encrypt prompts, responses, or
+metadata. HTTP exchanges carrying requests, responses, and signature
+envelopes <bcp14>MUST</bcp14> use TLS 1.3 (<xref target="RFC8446"/>)
+or an equivalent authenticated, encrypted transport.</t>
+      </section>
+      <section anchor="non-repudiation-deniability-and-erasure">
+        <name>Non-Repudiation, Deniability, and Erasure</name>
+        <t>Because <tt>response_hash</tt>, <tt>request_hash</tt>, and
+<tt>client_digest</tt> are signed with asymmetric Ed25519 keys,
+archived prompt/response pairs accompanied by valid envelopes become
+publicly verifiable, non-repudiable transcripts tying an inference
+deployment to specific outputs. While desirable for high-assurance
+auditability, long-term cryptographic non-repudiation can conflict with
+user deniability or data-erasure ("right to be forgotten") policies.
+Clients and local verifiers <bcp14>SHOULD</bcp14> avoid writing
+plaintext prompts or responses to temporary filesystem paths (preferring
+in-memory or stdin/pipe verification) and <bcp14>SHOULD</bcp14>
+support stripping or discarding signature envelopes once local policy
+verification completes when long-term non-repudiable retention is
+unwanted.</t>
+      </section>
+      <section anchor="infrastructure-topology-and-routing-metadata">
+        <name>Infrastructure Topology and Routing Metadata</name>
+        <t>Nested <tt>parent</tt> chains expose every signing hop's
+<tt>deployment_id</tt>, <tt>key_id</tt>, served <tt>model</tt>,
+optional <tt>requested_model</tt>, fallback target relationships,
+software/weights registry claims, and per-hop <tt>issued_at</tt>
+timestamps to the client and any party inspecting the chain. To
+minimize unintended topology and business-relationship disclosure,
+operators <bcp14>SHOULD</bcp14> assign opaque or pseudonymous
+<tt>deployment_id</tt> values (avoiding hostnames, IP addresses, cloud
+regions, internal cluster names, or tenant identifiers). Relay
+diagnostic or health endpoints <bcp14>MUST NOT</bcp14> disclose internal
+upstream base URLs, credentials, or routing topology.</t>
+      </section>
+      <section anchor="request-correlation-replay-caches-and-log-minimization">
+        <name>Request Correlation, Replay Caches, and Log Minimization</name>
+        <t>The <tt>nonce</tt>, <tt>client_digest</tt>, and
+<tt>request_hash</tt> values are echoed verbatim across all layers in a
+chain, enabling cross-hop request correlation for a given transaction.
+Clients <bcp14>MUST</bcp14> generate fresh, unguessable, uniform
+random 128-bit nonces per request and <bcp14>MUST NOT</bcp14> embed
+user identifiers, session tokens, or predictable counters inside
+<tt>X-LLM-Nonce</tt>. Replay caches <bcp14>SHOULD</bcp14> store only
+the <tt>(key_id, nonce)</tt> tuple rather than full request/response
+bodies and purge entries once expired beyond the freshness window.
+Gateway and verifier audit logs <bcp14>SHOULD</bcp14> record hashes
+and deployment metadata rather than retaining raw prompts or responses
+by default.</t>
+      </section>
+    </section>
+    <section anchor="versioning-and-compatibility">
+      <name>Versioning and Compatibility</name>
+      <ul>
+        <li>Unknown envelope version <tt>v</tt> <bcp14>MUST</bcp14> be
+rejected (<tt>unsupported</tt>) without version downgrade.</li>
+        <li>The envelope schema is a <strong>closed whitelist</strong>
+(<tt>unknown_field</tt> -&gt; <tt>REJECT</tt>); adding any new envelope
+field <bcp14>MUST</bcp14> increment <tt>v</tt>.</li>
+        <li>By contrast, adding <tt>llm_signature</tt> at the top level
+of an HTTP JSON response body is tolerated/ignored by standard
+OpenAI-compatible clients that ignore unknown body members.</li>
+      </ul>
+    </section>
+    <section anchor="relay-contract">
+      <name>Relay Contract</name>
+      <t><strong>Allowed actions:</strong> generator adding
+<tt>X-LLM-Signature</tt> on direct connections or
+<tt>llm_signature</tt> in body when relayed; passthrough relays adding
+only their own header; re-signers replacing body
+<tt>llm_signature</tt> while nesting upstream into <tt>parent</tt>,
+faithfully declaring <tt>hash_mode: jcs</tt> if re-serializing,
+recording mandatory <tt>child_content_hash</tt>, and recording metadata
+such as <tt>requested_model</tt> inside their own envelope; content-
+based routing/fallback when each origin signs separately.</t>
+      <t><strong>Forbidden actions and consequences:</strong></t>
+      <table>
+        <thead>
+          <tr>
+            <th>Action</th>
+            <th>Consequence</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Modify any field value in
+<tt>model</tt>/<tt>id</tt>/<tt>created</tt>/<tt>choices</tt>/<tt>usage</tt></td>
+            <td><tt>bytes</tt> consecutive hop: <tt>REJECT</tt>
+(<tt>chain_hash_mismatch</tt>); <tt>jcs</tt> hop: attribution +
+mandatory client block.</td>
+          </tr>
+          <tr>
+            <td>Re-sign with <tt>child_hash != inner.response_hash</tt></td>
+            <td><tt>REJECT(chain_hash_mismatch)</tt> (re-signer refuses in
+pre-check).</td>
+          </tr>
+          <tr>
+            <td>Re-sign with lying <tt>child_content_hash</tt></td>
+            <td>Downstream receipt check rejects; client blocks on
+<tt>jcs</tt> mismatch and rejects <tt>bytes</tt> in 7g. (Coordinated-lie
+residual under an actively malicious boundary relay is disclosed in
+<xref target="attribution-evidence-not-verdict"/>.)</td>
+          </tr>
+          <tr>
+            <td>Misreport <tt>hash_mode</tt> (e.g., re-serializing while
+declaring <tt>bytes</tt>)</td>
+            <td><tt>REJECT(chain_hash_mismatch)</tt> on downstream
+verification.</td>
+          </tr>
+          <tr>
+            <td>Strip any layer's envelope</td>
+            <td><tt>REJECT</tt> via policy / hop-count detection.</td>
+          </tr>
+          <tr>
+            <td>Replace <tt>nonce</tt>, <tt>client_digest</tt>, or
+<tt>request_hash</tt></td>
+            <td><tt>REJECT(chain_mismatch)</tt> or
+<tt>REJECT(request_mismatch)</tt>.</td>
+          </tr>
+          <tr>
+            <td>Replay an old signed response</td>
+            <td><tt>REJECT(replay)</tt>.</td>
+          </tr>
+        </tbody>
+      </table>
+      <t>In short: a gateway can only endorse by signing, never edit
+content.</t>
+    </section>
+    <section anchor="re-sign-mode">
+      <name>Re-Sign Mode</name>
+      <ol>
+        <li>The gateway receives the upstream response and fully
+verifies the upstream chain (recursing to origin), confirming the
+innermost receipt anchor matches the forwarded body.</li>
+        <li>The gateway preserves the response content unchanged (except
+its own <tt>llm_signature</tt>) and computes <tt>response_hash</tt> and
+<tt>child_content_hash</tt> in its declared <tt>hash_mode</tt>.</li>
+        <li>It signs with its own key (<tt>role=relay</tt>), placing the
+upstream outermost envelope verbatim as canonical JSON into
+<tt>parent</tt>.</li>
+        <li>It replaces top-level <tt>llm_signature</tt> with its own
+envelope (exactly one top-level <tt>llm_signature</tt>).</li>
+        <li>The client verifies outermost-to-origin and displays the full
+chain.</li>
+      </ol>
+    </section>
+    <section anchor="fallback-semantics">
+      <name>Fallback Semantics</name>
+      <ul>
+        <li>Fallback to another origin deployment is allowed if its
+registry record and weights manifest check succeed (<tt>ALLOW</tt> +
+annotation "requested A -&gt; actually generated B").</li>
+        <li>Unregistered origin -&gt; <tt>WARN(deployment_unknown)</tt>;
+binding/expiry mismatch -&gt; <tt>REJECT</tt>.</li>
+        <li><strong>Strict whitelist (<tt>upstreams_allowed</tt>):</strong>
+When a relay deployment declares <tt>upstreams_allowed</tt> and falls back
+to another deployment, the target origin <tt>deployment_id</tt>
+<bcp14>MUST</bcp14> appear in <tt>upstreams_allowed</tt>; violation
+triggers <tt>REJECT(policy_violation)</tt>. Undeclared relays are
+unconstrained for forward compatibility.</li>
+        <li><strong>Client-anchored fallback trigger:</strong> To prevent
+a gateway from evading <tt>upstreams_allowed</tt> by omitting or
+falsifying <tt>requested_model</tt>, the verifier parses the client
+request's <tt>model</tt> field (when JSON is available) and checks
+<tt>upstreams_allowed</tt> whenever either self-reported fallback
+(<tt>model != requested_model</tt>) or client-anchored fallback
+(<tt>served_model != client_requested_model</tt>) occurs. Disclosed
+residual: for non-JSON requests without a client <tt>model</tt> anchor,
+only the self-reported signal applies.</li>
+      </ul>
+    </section>
+    <section anchor="chain-display-contract">
+      <name>Chain Display Contract</name>
+      <t>Clients <bcp14>MUST</bcp14> expose every verified layer rather
+than collapsing the result to a single summary badge. Each layer
+displays:</t>
+      <table>
+        <thead>
+          <tr>
+            <th>Item</th>
+            <th>Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Index and role</td>
+            <td><tt>0 relay</tt> ... <tt>k origin</tt></td>
+          </tr>
+          <tr>
+            <td>Signer</td>
+            <td><tt>key_id</tt> + trust-store label (out-of-band SPKI
+pin, no X.509 certificates in v0.7)</td>
+          </tr>
+          <tr>
+            <td>Trust state</td>
+            <td><tt>pinned</tt> / <tt>trusted</tt> / <tt>unknown</tt> /
+<tt>untrusted</tt></td>
+          </tr>
+          <tr>
+            <td>Claims</td>
+            <td><tt>key_id</tt>, <tt>deployment_id</tt>, <tt>model</tt>,
+<tt>requested_model</tt>, <tt>hash_mode</tt></td>
+          </tr>
+          <tr>
+            <td>Per-item checks</td>
+            <td>Signature, hash, time, replay, registry: each
+<tt>PASS</tt> / <tt>WARN</tt> / <tt>FAIL</tt></td>
+          </tr>
+          <tr>
+            <td>Raw envelope</td>
+            <td>Expandable canonical JSON view</td>
+          </tr>
+        </tbody>
+      </table>
+      <t>Aggregation: overall verification status equals the worst layer,
+reported alongside origin content trustworthiness and attribution
+conclusion (<xref target="attribution-evidence-not-verdict"/>). Client
+plugins may hide relay layers visually by default, but attribution
+computation and mandatory block enforcement <bcp14>MUST NOT</bcp14> be
+omitted.</t>
+    </section>
+    <section anchor="signing-policy-declaration">
+      <name>Signing Policy Declaration</name>
+      <t>Inspired by DNS/DMARC policy declarations in
+<xref target="AIRP"/>, this mechanism makes suppressed or stripped
+signatures detectable rather than merely appearing "unsigned":</t>
+      <ol>
+        <li><strong>Signing policy declaration:</strong> Deployments
+declare <tt>signs_every_response: true</tt> in the registry. When a
+client observes a missing/empty signature from such an endpoint, it
+reports <tt>REJECT(policy_violation)</tt> instead of "unsigned".</li>
+        <li><t><strong>Hop count and stripping detection:</strong> Two
+complementary mechanisms detect stripped outer layers:</t>
+          <ul>
+            <li><strong>Per-layer <tt>hop_count</tt>:</strong> When an
+envelope includes optional <tt>hop_count</tt> (integer &gt;= 1),
+verifiers check <tt>hop_count == len(chain) - i</tt>
+(<xref target="signature-verification-algorithm-client"/> step 7h),
+detecting outer stripping with <tt>REJECT(chain_truncated)</tt> even
+without registry hints. (<tt>chain_tip</tt> remains optional/reserved.)</li>
+            <li><strong>Registry-driven <tt>expected_hop_count</tt>:</strong>
+Among deployment records present on the verified chain that declare
+<tt>expected_hop_count</tt>, the verifier enforces the maximum declared
+depth (combined via max with any caller minimum, so registry policy
+cannot be weakened); fewer hops triggers
+<tt>REJECT(chain_truncated)</tt>. Every expected chain participant
+should declare this value so stripping an outer hop still leaves an
+inner declarer.</li>
+          </ul>
+        </li>
+      </ol>
+    </section>
+    <section anchor="iana-considerations">
+      <name>IANA Considerations</name>
+      <t>This document makes no request of IANA and establishes no new IANA
+registries.</t>
+      <t>In accordance with <xref target="RFC6648"/>, the HTTP header field
+names <tt>X-LLM-Signature</tt>, <tt>X-LLM-Nonce</tt>, and
+<tt>X-LLM-Request-Digest</tt> are provisional names used solely by the
+reference implementation and are not submitted for registration. A
+future Standards-Track specification <bcp14>SHOULD</bcp14> replace the
+<tt>X-</tt> prefix with standard names (such as <tt>LLM-Signature</tt>,
+<tt>LLM-Nonce</tt>, and <tt>LLM-Request-Digest</tt>) registered in the
+IANA "Hypertext Transfer Protocol (HTTP) Field Name Registry" under
+<xref target="RFC9110"/>, along with candidate registries for envelope
+version numbers (<tt>v</tt>), <tt>hash_mode</tt> tokens
+(<tt>bytes</tt>, <tt>jcs</tt>), signature algorithm identifiers
+(<tt>alg</tt>), and verification error codes
+(<xref target="error-codes"/>).</t>
+    </section>
+    <section anchor="reference-implementation">
+      <name>Reference Implementation</name>
+      <t>A complete offline reference implementation accompanies this
+document (<xref target="REFIMPL"/>, licensed separately under Apache-2.0
+for code artifacts, while this specification text is contributed under
+BCP 78): <eref target="https://github.com/yeungtuzi/trusted-llm-service"/>.</t>
+      <table>
+        <thead>
+          <tr>
+            <th>Path</th>
+            <th>Content</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><tt>signing/</tt></td>
+            <td>Signing/verification library (envelopes, JCS profile,
+dual hash modes, chain verifier, block policy, streaming) + offline
+unit tests + protocol vectors (<tt>signing/vectors/</tt>).</td>
+          </tr>
+          <tr>
+            <td><tt>relay/litellm/</tt></td>
+            <td>LiteLLM proxy plugin for upstream verification and
+response re-signing.</td>
+          </tr>
+          <tr>
+            <td><tt>relay/standalone/</tt></td>
+            <td>Dependency-light FastAPI reference relay.</td>
+          </tr>
+          <tr>
+            <td><tt>verifier/</tt></td>
+            <td>Client-side verification CLI supporting file and
+in-memory stdin JSON verification.</td>
+          </tr>
+          <tr>
+            <td><tt>dsh-plugin-trusted-llm/</tt></td>
+            <td>Application plugin integrating stdin-piped verification
+into an agent client.</td>
+          </tr>
+          <tr>
+            <td><tt>patches/sglang/</tt></td>
+            <td>Origin inference-engine response-signing patch.</td>
+          </tr>
+          <tr>
+            <td><tt>attack-matrix/</tt></td>
+            <td>19-scenario attack matrix with reproducible verdicts
+(<tt>run_matrix.py</tt>, <tt>RESULTS.md</tt>).</td>
+          </tr>
+          <tr>
+            <td><tt>examples/</tt></td>
+            <td>Frozen three-hop demo capture
+(<tt>examples/capture/</tt>) and demo registry
+(<tt>examples/registry/</tt>).</td>
+          </tr>
+          <tr>
+            <td><tt>tools/</tt></td>
+            <td>Offline verification and streaming acceptance probes.</td>
+          </tr>
+          <tr>
+            <td><tt>docs/</tt></td>
+            <td>Architecture Decision Records (ADRs) and normative
+protocol specification (<tt>docs/protocol.md</tt>).</td>
+          </tr>
+        </tbody>
+      </table>
+      <t><strong>Dependencies:</strong> Core offline paths require only
+Python &gt;= 3.10 and the <tt>cryptography</tt> package. Gateway-
+specific observations cited earlier (header dropping, JSON key
+reordering, injected empty <tt>provider_specific_fields</tt>, SSE
+re-serialization) were measured against LiteLLM 1.112.2.</t>
+      <sourcecode type="shell">
+# Offline unit and protocol vector tests
+python -m pytest signing/tests verifier/tests -q
+
+# Attack matrix (19 scenarios)
+python attack-matrix/run_matrix.py
+</sourcecode>
+      <t><xref target="appendix-b-third-party-verification-walkthrough"/>
+walks a third party through verifying the frozen three-hop capture end
+to end.</t>
+    </section>
+  </middle>
+  <back>
+    <references>
+      <name>References</name>
+      <references>
+        <name>Normative References</name>
+        <reference anchor="RFC2119"
+                   target="https://www.rfc-editor.org/info/rfc2119">
+          <front>
+            <title>Key words for use in RFCs to Indicate Requirement
+Levels</title>
+            <author initials="S." surname="Bradner"
+                    fullname="S. Bradner"/>
+            <date year="1997" month="March"/>
+          </front>
+          <seriesInfo name="BCP" value="14"/>
+          <seriesInfo name="RFC" value="2119"/>
+          <seriesInfo name="DOI" value="10.17487/RFC2119"/>
+        </reference>
+        <reference anchor="RFC3339"
+                   target="https://www.rfc-editor.org/info/rfc3339">
+          <front>
+            <title>Date and Time on the Internet: Timestamps</title>
+            <author initials="G." surname="Klyne" fullname="G. Klyne"/>
+            <author initials="C." surname="Newman" fullname="C. Newman"/>
+            <date year="2002" month="July"/>
+          </front>
+          <seriesInfo name="RFC" value="3339"/>
+          <seriesInfo name="DOI" value="10.17487/RFC3339"/>
+        </reference>
+        <reference anchor="RFC3629"
+                   target="https://www.rfc-editor.org/info/rfc3629">
+          <front>
+            <title>UTF-8, a transformation format of ISO 10646</title>
+            <author initials="F." surname="Yergeau"
+                    fullname="F. Yergeau"/>
+            <date year="2003" month="November"/>
+          </front>
+          <seriesInfo name="STD" value="63"/>
+          <seriesInfo name="RFC" value="3629"/>
+          <seriesInfo name="DOI" value="10.17487/RFC3629"/>
+        </reference>
+        <reference anchor="RFC4648"
+                   target="https://www.rfc-editor.org/info/rfc4648">
+          <front>
+            <title>The Base16, Base32, and Base64 Data
+Encodings</title>
+            <author initials="S." surname="Josefsson"
+                    fullname="S. Josefsson"/>
+            <date year="2006" month="October"/>
+          </front>
+          <seriesInfo name="RFC" value="4648"/>
+          <seriesInfo name="DOI" value="10.17487/RFC4648"/>
+        </reference>
+        <reference anchor="RFC5280"
+                   target="https://www.rfc-editor.org/info/rfc5280">
+          <front>
+            <title>Internet X.509 Public Key Infrastructure Certificate
+and Certificate Revocation List (CRL) Profile</title>
+            <author initials="D." surname="Cooper" fullname="D. Cooper"/>
+            <author initials="S." surname="Santesson"
+                    fullname="S. Santesson"/>
+            <author initials="S." surname="Farrell"
+                    fullname="S. Farrell"/>
+            <author initials="S." surname="Boeyen" fullname="S. Boeyen"/>
+            <author initials="R." surname="Housley"
+                    fullname="R. Housley"/>
+            <author initials="W." surname="Polk" fullname="W. Polk"/>
+            <date year="2008" month="May"/>
+          </front>
+          <seriesInfo name="RFC" value="5280"/>
+          <seriesInfo name="DOI" value="10.17487/RFC5280"/>
+        </reference>
+        <reference anchor="RFC6234"
+                   target="https://www.rfc-editor.org/info/rfc6234">
+          <front>
+            <title>US Secure Hash Algorithms (SHA and SHA-based HMAC
+and HKDF)</title>
+            <author initials="D." surname="Eastlake 3rd"
+                    fullname="D. Eastlake 3rd"/>
+            <author initials="T." surname="Hansen" fullname="T. Hansen"/>
+            <date year="2011" month="May"/>
+          </front>
+          <seriesInfo name="RFC" value="6234"/>
+          <seriesInfo name="DOI" value="10.17487/RFC6234"/>
+        </reference>
+        <reference anchor="RFC8032"
+                   target="https://www.rfc-editor.org/info/rfc8032">
+          <front>
+            <title>Edwards-Curve Digital Signature Algorithm
+(EdDSA)</title>
+            <author initials="S." surname="Josefsson"
+                    fullname="S. Josefsson"/>
+            <author initials="I." surname="Liusvaara"
+                    fullname="I. Liusvaara"/>
+            <date year="2017" month="January"/>
+          </front>
+          <seriesInfo name="RFC" value="8032"/>
+          <seriesInfo name="DOI" value="10.17487/RFC8032"/>
+        </reference>
+        <reference anchor="RFC8174"
+                   target="https://www.rfc-editor.org/info/rfc8174">
+          <front>
+            <title>Ambiguity of Uppercase vs Lowercase in RFC 2119 Key
+Words</title>
+            <author initials="B." surname="Leiba" fullname="B. Leiba"/>
+            <date year="2017" month="May"/>
+          </front>
+          <seriesInfo name="BCP" value="14"/>
+          <seriesInfo name="RFC" value="8174"/>
+          <seriesInfo name="DOI" value="10.17487/RFC8174"/>
+        </reference>
+        <reference anchor="RFC8259"
+                   target="https://www.rfc-editor.org/info/rfc8259">
+          <front>
+            <title>The JavaScript Object Notation (JSON) Data
+Interchange Format</title>
+            <author initials="T." surname="Bray" fullname="T. Bray"
+                    role="editor"/>
+            <date year="2017" month="December"/>
+          </front>
+          <seriesInfo name="STD" value="90"/>
+          <seriesInfo name="RFC" value="8259"/>
+          <seriesInfo name="DOI" value="10.17487/RFC8259"/>
+        </reference>
+        <reference anchor="RFC8410"
+                   target="https://www.rfc-editor.org/info/rfc8410">
+          <front>
+            <title>Algorithm Identifiers for Ed25519, Ed448, X25519, and
+X448 for Use in the Internet X.509 Public Key Infrastructure</title>
+            <author initials="S." surname="Josefsson"
+                    fullname="S. Josefsson"/>
+            <author initials="J." surname="Schaad" fullname="J. Schaad"/>
+            <date year="2018" month="August"/>
+          </front>
+          <seriesInfo name="RFC" value="8410"/>
+          <seriesInfo name="DOI" value="10.17487/RFC8410"/>
+        </reference>
+        <reference anchor="RFC8446"
+                   target="https://www.rfc-editor.org/info/rfc8446">
+          <front>
+            <title>The Transport Layer Security (TLS) Protocol Version
+1.3</title>
+            <author initials="E." surname="Rescorla"
+                    fullname="E. Rescorla"/>
+            <date year="2018" month="August"/>
+          </front>
+          <seriesInfo name="RFC" value="8446"/>
+          <seriesInfo name="DOI" value="10.17487/RFC8446"/>
+        </reference>
+        <reference anchor="RFC8785"
+                   target="https://www.rfc-editor.org/info/rfc8785">
+          <front>
+            <title>JSON Canonicalization Scheme (JCS)</title>
+            <author initials="A." surname="Rundgren"
+                    fullname="A. Rundgren"/>
+            <author initials="B." surname="Jordan" fullname="B. Jordan"/>
+            <author initials="S." surname="Erdtman"
+                    fullname="S. Erdtman"/>
+            <date year="2020" month="June"/>
+          </front>
+          <seriesInfo name="RFC" value="8785"/>
+          <seriesInfo name="DOI" value="10.17487/RFC8785"/>
+        </reference>
+        <reference anchor="RFC9110"
+                   target="https://www.rfc-editor.org/info/rfc9110">
+          <front>
+            <title>HTTP Semantics</title>
+            <author initials="R." surname="Fielding"
+                    fullname="R. Fielding" role="editor"/>
+            <author initials="M." surname="Nottingham"
+                    fullname="M. Nottingham" role="editor"/>
+            <author initials="J." surname="Reschke" fullname="J. Reschke"
+                    role="editor"/>
+            <date year="2022" month="June"/>
+          </front>
+          <seriesInfo name="STD" value="97"/>
+          <seriesInfo name="RFC" value="9110"/>
+          <seriesInfo name="DOI" value="10.17487/RFC9110"/>
+        </reference>
+        <reference anchor="UAX15"
+                   target="https://www.unicode.org/reports/tr15/">
+          <front>
+            <title>Unicode Normalization Forms</title>
+            <author initials="M." surname="Davis" fullname="Mark Davis"/>
+            <author initials="K." surname="Whistler"
+                    fullname="Ken Whistler"/>
+            <date/>
+          </front>
+          <seriesInfo name="Unicode Standard Annex" value="15"/>
+        </reference>
+        <reference anchor="WHATWG-SSE"
+                   target="https://html.spec.whatwg.org/multipage/server-sent-events.html">
+          <front>
+            <title>HTML Living Standard - Server-sent events</title>
+            <author>
+              <organization>WHATWG</organization>
+            </author>
+            <date/>
+          </front>
+        </reference>
+      </references>
+      <references>
+        <name>Informative References</name>
+        <reference anchor="AIRP"
+                   target="https://datatracker.ietf.org/doc/draft-flores-airp-provenance/00/">
+          <front>
+            <title>The AIRP Provenance Seal and Serving Register</title>
+            <author initials="J. P." surname="Flores"
+                    fullname="J. P. Flores"/>
+            <date/>
+          </front>
+          <seriesInfo name="Internet-Draft"
+                      value="draft-flores-airp-provenance-00"/>
+        </reference>
+        <reference anchor="CHUEAYEN"
+                   target="https://datatracker.ietf.org/doc/draft-chueayen-attestation-receipts/03/">
+          <front>
+            <title>Enforcement Attestation Receipts for AI Inference
+Decisions</title>
+            <author initials="A." surname="Chueayen"
+                    fullname="A. Chueayen"/>
+            <date/>
+          </front>
+          <seriesInfo name="Internet-Draft"
+                      value="draft-chueayen-attestation-receipts-03"/>
+        </reference>
+        <reference anchor="REFIMPL"
+                   target="https://github.com/yeungtuzi/trusted-llm-service">
+          <front>
+            <title>trusted-llm-service Reference Implementation</title>
+            <author initials="F." surname="Liu" fullname="Feng Liu"/>
+            <date year="2026" month="December"/>
+          </front>
+        </reference>
+        <reference anchor="RFC6648"
+                   target="https://www.rfc-editor.org/info/rfc6648">
+          <front>
+            <title>Deprecating the "X-" Prefix and Similar Constructs in
+Application Protocols</title>
+            <author initials="P." surname="Saint-Andre"
+                    fullname="P. Saint-Andre"/>
+            <author initials="D." surname="Crocker"
+                    fullname="D. Crocker"/>
+            <author initials="M." surname="Nottingham"
+                    fullname="M. Nottingham"/>
+            <date year="2012" month="June"/>
+          </front>
+          <seriesInfo name="BCP" value="178"/>
+          <seriesInfo name="RFC" value="6648"/>
+          <seriesInfo name="DOI" value="10.17487/RFC6648"/>
+        </reference>
+        <reference anchor="RFC6973"
+                   target="https://www.rfc-editor.org/info/rfc6973">
+          <front>
+            <title>Privacy Considerations for Internet Protocols</title>
+            <author initials="A." surname="Cooper" fullname="A. Cooper"/>
+            <author initials="H." surname="Tschofenig"
+                    fullname="H. Tschofenig"/>
+            <author initials="B." surname="Aboba" fullname="B. Aboba"/>
+            <author initials="J." surname="Peterson"
+                    fullname="J. Peterson"/>
+            <author initials="J." surname="Morris" fullname="J. Morris"/>
+            <author initials="M." surname="Hansen" fullname="M. Hansen"/>
+            <author initials="R." surname="Smith" fullname="R. Smith"/>
+            <date year="2013" month="July"/>
+          </front>
+          <seriesInfo name="RFC" value="6973"/>
+          <seriesInfo name="DOI" value="10.17487/RFC6973"/>
+        </reference>
+        <reference anchor="RFC9421"
+                   target="https://www.rfc-editor.org/info/rfc9421">
+          <front>
+            <title>HTTP Message Signatures</title>
+            <author initials="A." surname="Backman" fullname="A. Backman"
+                    role="editor"/>
+            <author initials="J." surname="Richer" fullname="J. Richer"
+                    role="editor"/>
+            <author initials="M." surname="Sporny" fullname="M. Sporny"/>
+            <date year="2024" month="February"/>
+          </front>
+          <seriesInfo name="RFC" value="9421"/>
+          <seriesInfo name="DOI" value="10.17487/RFC9421"/>
+        </reference>
+        <reference anchor="TSYRULNIKOV"
+                   target="https://datatracker.ietf.org/doc/html/draft-tsyrulnikov-rats-attested-inference-receipt-02">
+          <front>
+            <title>Attested Inference Receipt (AIR): A COSE/CWT
+Profile</title>
+            <author initials="B." surname="Tsyrulnikov"
+                    fullname="B. Tsyrulnikov"/>
+            <date/>
+          </front>
+          <seriesInfo name="Internet-Draft"
+                      value="draft-tsyrulnikov-rats-attested-inference-receipt-02"/>
+        </reference>
+      </references>
+    </references>
+    <section anchor="appendix-a-protocol-test-vectors">
+      <name>Protocol Test Vectors</name>
+      <t>Machine-readable test vectors reside in
+<tt>signing/vectors/protocol_vectors.json</tt> (protocol
+<tt>trusted-llm-service</tt>, version <tt>0.7</tt>), deterministically
+generated by <tt>signing/vectors/gen_vectors.py</tt>:</t>
+      <table>
+        <thead>
+          <tr>
+            <th>Family</th>
+            <th>Cases</th>
+            <th>Coverage</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><tt>canonical</tt></td>
+            <td>13</td>
+            <td>JCS profile: UTF-16 key order including non-BMP,
+numeric boundaries (<tt>-0</tt>, &gt; 2^53), <tt>tiny_decimal_ecma</tt>
+(<tt>1e-5</tt> -&gt; <tt>0.00001</tt>), escaping, separators.</td>
+          </tr>
+          <tr>
+            <td><tt>hash</tt></td>
+            <td>7</td>
+            <td><tt>response_hash</tt> semantics in <tt>bytes</tt> and
+<tt>jcs</tt> modes, <tt>llm_signature</tt> stripping, gzip
+content-coding, reorder stability/divergence.</td>
+          </tr>
+          <tr>
+            <td><tt>signature</tt></td>
+            <td>4</td>
+            <td>Ed25519 signing inputs over canonical envelopes.</td>
+          </tr>
+          <tr>
+            <td><tt>signature_negative</tt></td>
+            <td>1</td>
+            <td>Signature verification failure case.</td>
+          </tr>
+          <tr>
+            <td><tt>chain</tt></td>
+            <td>4</td>
+            <td><tt>v07_two_hop_jcs_valid</tt>,
+<tt>v07_mixed_bytes_origin_jcs_relay_valid</tt>,
+<tt>v07_two_hop_jcs_tamper_rejected</tt>,
+<tt>v07_relay_child_hash_mismatch_rejected</tt>.</td>
+          </tr>
+        </tbody>
+      </table>
+      <t>Receipt-anchor invariants (<tt>child_content_hash</tt> same-mode
+recomputation, generalized 7g) are additionally verified by the offline
+test suites.</t>
+    </section>
+    <section anchor="appendix-b-third-party-verification-walkthrough">
+      <name>Third-Party Verification Walkthrough</name>
+      <t>An independent verifier can validate the reference implementation
+end to end without network access or running services:</t>
+      <ol>
+        <li><t><strong>Setup</strong> (Python &gt;= 3.10):</t>
+          <sourcecode type="shell">
+git clone https://github.com/yeungtuzi/trusted-llm-service.git
+cd trusted-llm-service
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt pytest
+</sourcecode>
+        </li>
+        <li><t><strong>Offline test suites</strong> (unit tests +
+protocol vectors):</t>
+          <sourcecode type="shell">
+.venv/bin/python -m pytest signing/tests verifier/tests -q
+</sourcecode>
+          <t>Expected: all tests pass with no network access.</t>
+        </li>
+        <li><t><strong>Frozen capture verification</strong> -- a frozen
+three-hop demo chain (<tt>origin-demo -&gt; relay-1-demo -&gt;
+relay-2-demo</tt>, demo keys pinned in <tt>examples/registry/</tt>):</t>
+          <sourcecode type="shell">
+META=examples/capture/meta.json
+NOW=$(.venv/bin/python -c "import json,sys; \
+d=json.load(open(sys.argv[1])); \
+print(d['outermost_issued_at'])" "$META")
+.venv/bin/python verifier/cli.py \
+  --request examples/capture/request.bin \
+  --response examples/capture/response.bin \
+  --registry examples/registry/registry.v07.json \
+  --nonce-file examples/capture/nonce.txt \
+  --now "$NOW"
+</sourcecode>
+          <t>Expected: <tt>ALLOW</tt>, exit code 0 (<tt>--now</tt> pins
+the verification clock within the +/- 300 s window around the frozen
+<tt>issued_at</tt>).</t>
+        </li>
+        <li><t><strong>Tamper demonstration</strong> -- modifying any
+sealed byte flips the verdict:</t>
+          <sourcecode type="shell">
+cp examples/capture/response.bin /tmp/resp-tampered.bin
+# modify one byte in choices content (outside llm_signature)
+.venv/bin/python verifier/cli.py \
+  --request examples/capture/request.bin \
+  --response /tmp/resp-tampered.bin \
+  --registry examples/registry/registry.v07.json \
+  --nonce-file examples/capture/nonce.txt \
+  --now "$NOW"
+</sourcecode>
+          <t>Expected: <tt>REJECT</tt> (<tt>chain_hash_mismatch</tt>),
+non-zero exit code.</t>
+        </li>
+        <li><t><strong>Attack matrix</strong> -- scenario-based red,
+yellow, and green contrasts:</t>
+          <sourcecode type="shell">
+.venv/bin/python attack-matrix/run_matrix.py
+</sourcecode>
+          <t>Expected: 19/19 scenarios pass and record verdicts in
+<tt>attack-matrix/RESULTS.md</tt>.</t>
+        </li>
+      </ol>
+    </section>
+  </back>
+</rfc>

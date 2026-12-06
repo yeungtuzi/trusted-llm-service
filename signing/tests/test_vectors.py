@@ -1,0 +1,142 @@
+"""Run the shared protocol vectors against the Python reference implementation.
+
+This is the interoperability contract: the TypeScript DSH-plugin verifier
+must reproduce every value in ``vectors/protocol_vectors.json`` byte-for-byte.
+Here we pin the Python reference side so a regression in canonicalization,
+hashing, or signing is caught before it can diverge from the TS verifier.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+
+import pytest
+
+from canonical import canonicalize
+from envelope import build_sign_input
+from hashing import sha256_hex
+from registry import registry_from_dict
+from relay import verify_upstream_chain
+from sealing import response_hash
+from signing import (
+    Ed25519PrivateKey,
+    load_public_key_from_pem,
+    sign_envelope,
+    verify_envelope,
+)
+from verify import verify_response
+
+VECTORS_PATH = os.path.join(
+    os.path.dirname(__file__), "..", "vectors", "protocol_vectors.json"
+)
+
+with open(VECTORS_PATH, encoding="utf-8") as _handle:
+    VECTORS = json.load(_handle)
+
+
+def _private_key(seed_hex: str) -> Ed25519PrivateKey:
+    return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed_hex))
+
+
+def _public_key(pem: str):
+    return load_public_key_from_pem(pem.encode("ascii"))
+
+
+def _vector_id(vector):
+    return vector["id"]
+
+
+# --- canonicalization ---------------------------------------------------------
+
+@pytest.mark.parametrize("vector", VECTORS["canonical"], ids=_vector_id)
+def test_canonical_vector(vector):
+    assert canonicalize(vector["input"]) == vector["expected"]
+
+
+# --- hashing ------------------------------------------------------------------
+
+@pytest.mark.parametrize("vector", VECTORS["hash"], ids=_vector_id)
+def test_hash_vector(vector):
+    body = bytes.fromhex(vector["body_hex"])
+    if vector["id"] == "sha256_hex_basic":
+        assert sha256_hex(body) == vector["expected"]
+    else:
+        assert (
+            response_hash(
+                body, vector["encoding"], hash_mode=vector.get("hash_mode", "bytes")
+            )
+            == vector["expected"]
+        )
+
+
+# --- signing (positive) -------------------------------------------------------
+
+@pytest.mark.parametrize("vector", VECTORS["signature"], ids=_vector_id)
+def test_signature_vector(vector):
+    private_key = _private_key(vector["private_key_seed_hex"])
+    public_key = _public_key(vector["public_key_pem"])
+    envelope = vector["envelope"]
+
+    # The canonical §4 sign input must match byte-for-byte. This pins BOTH the
+    # canonicalization and the field-selection rule for the TS verifier.
+    sign_input = canonicalize(build_sign_input(envelope)).encode("utf-8")
+    assert sign_input.hex() == vector["sign_input_hex"]
+
+    # Signing reproduces the pinned signature (Ed25519 is deterministic).
+    assert sign_envelope(envelope, private_key) == vector["expected_sig_b64url"]
+
+    # The pinned signature verifies against the pinned public key.
+    signed = {**envelope, "sig": vector["expected_sig_b64url"]}
+    assert verify_envelope(signed, public_key)
+
+
+# --- signing (negative) -------------------------------------------------------
+
+@pytest.mark.parametrize("vector", VECTORS["signature_negative"], ids=_vector_id)
+def test_signature_negative_vector(vector):
+    public_key = _public_key(vector["public_key_pem"])
+    signed = {**vector["envelope"], "sig": vector["wrong_sig_b64url"]}
+    assert not verify_envelope(signed, public_key)
+
+
+# --- multi-hop chain vectors (v0.7) -------------------------------------------
+
+def _load_vector_registry(doc: dict):
+    reg = registry_from_dict(doc)
+    for dep in doc.get("deployments", []):
+        rec = reg.get_deployment(dep["deployment_id"])
+        for k_doc, k_obj in zip(dep.get("signing_keys", []), rec.signing_keys):
+            k_obj.spki_pem = k_doc["spki_pem"].encode("ascii")
+    return reg
+
+
+@pytest.mark.parametrize("vector", VECTORS["chain"], ids=_vector_id)
+def test_chain_vector(vector):
+    reg = _load_vector_registry(vector["registry"])
+    now_dt = datetime.fromtimestamp(vector["now_epoch"], timezone.utc)
+    res = verify_response(
+        bytes.fromhex(vector["request_body_hex"]),
+        bytes.fromhex(vector["response_body_hex"]),
+        vector["outermost_envelope"],
+        reg,
+        client_nonce=vector["client_nonce"],
+        replay_cache=set(),
+        now=now_dt,
+    )
+    assert res.status == vector["expected_status"], res.message
+    assert res.severity == vector["expected_severity"]
+    assert res.code == vector["expected_code"]
+    assert res.depth == vector["expected_depth"]
+    if "expected_attribution" in vector:
+        assert res.attribution.verdict == vector["expected_attribution"]
+    if "inner_envelope" in vector and vector["expected_status"] == "valid":
+        up = verify_upstream_chain(
+            bytes.fromhex(vector["inner_response_body_hex"]),
+            vector["inner_envelope"],
+            reg,
+            replay_cache=set(),
+            now=now_dt,
+        )
+        assert up.status == "valid", up.message

@@ -1,0 +1,4 @@
+- insert:
+    - id: trusted-llm-verify
+      name: '@local/trusted-llm-verify'
+      config: {}

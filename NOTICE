@@ -1,0 +1,15 @@
+trusted-llm-service
+Copyright 2026 Feng Liu
+
+This product includes software developed for the trusted-llm-service project
+(verifiable multi-hop LLM response signing chains; IETF individual draft
+track).
+
+Bundled / referenced third-party material:
+
+- The Python `cryptography` package (Apache-2.0 OR BSD-3-Clause) — runtime
+  dependency for Ed25519 signing and verification (see requirements.txt).
+- RFC 8785 (JSON Canonicalization Scheme) and RFC 8032 (Ed25519) are
+  referenced specifications only; no RFC text is redistributed here.
+- The DSH client plugin bridges the verifier CLI of DeepSeek Harness, a
+  separate project; bridging does not grant any rights in that project.

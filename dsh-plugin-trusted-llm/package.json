@@ -1,0 +1,25 @@
+{
+  "name": "@local/trusted-llm-verify",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Registers a trusted-openai LLM provider adapter that verifies every signed response offline with the trusted-llm-service Python verifier and enforces the client block policy",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "verifier-bridge.mjs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

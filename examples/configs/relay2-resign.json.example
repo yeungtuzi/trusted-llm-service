@@ -1,0 +1,10 @@
+{
+  "key_path": "keys/relay2_ed25519.pem",
+  "key_id": "<key-id>",
+  "deployment_id": "relay-2-demo",
+  "hash_mode": "jcs",
+  "registry_path": "../registry/registry.v07.json",
+  "require_upstream_signature_models": [
+    "Qwen3-0.6B"
+  ]
+}

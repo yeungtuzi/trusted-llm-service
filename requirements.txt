@@ -1,0 +1,20 @@
+# trusted-llm-service — Python dependencies
+#
+# Core protocol artifacts — signing/, verifier/, attack-matrix/, tools/ offline
+# paths, and the offline test suites — depend on cryptography ONLY; everything
+# else they import is Python stdlib (>= 3.10).
+# Tested with: cryptography 51.0.1 on Python 3.13.
+cryptography>=42,<52
+#
+# Optional groups — install only what you need:
+#
+#   Offline test suites (signing/tests, verifier/tests, scripts/tests):
+#     pip install pytest
+#
+#   Throwaway demo relay used by tools/probe_streaming_acceptance.py and
+#   relay/standalone/relay1_server.py:
+#     pip install fastapi uvicorn httpx
+#
+#   The litellm relay plugin (relay/litellm/) runs inside a litellm proxy
+#   process — install litellm per your deployment; the plugin itself only
+#   needs the signing package on PYTHONPATH.

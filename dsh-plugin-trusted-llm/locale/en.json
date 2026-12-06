@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Trusted LLM signature verification",
+    "description": "Registers a trusted-openai provider that signs every request and verifies every response offline against a key registry with the trusted-llm-service Python verifier, blocking responses whose signature chain is invalid or policy-blocked. v1 limitations: non-streaming only, text-only content blocks, and baseURL must point directly at the signed relay or origin (no litellm hop).",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "deployments": [
+    {
+      "deployment_id": "origin-demo",
+      "role": "origin",
+      "model": "Qwen3-0.6B",
+      "signs_every_response": true,
+      "expected_hop_count": 3,
+      "signing_keys": [
+        {
+          "key_id": "9064b45b3e0fb33b",
+          "alg": "ed25519",
+          "spki_sha256": "9064b45b3e0fb33b851a2e994e8bbf6f60ef5c1579301e88719cc13ae3153aec",
+          "valid_until": "2030-01-01T00:00:00Z",
+          "spki_pem_path": "origin_ed25519.pub.pem"
+        }
+      ]
+    },
+    {
+      "deployment_id": "relay-1-demo",
+      "role": "relay",
+      "model": "Qwen3-0.6B",
+      "signs_every_response": true,
+      "expected_hop_count": 3,
+      "signing_keys": [
+        {
+          "key_id": "c15835b2bd83ae4d",
+          "alg": "ed25519",
+          "spki_sha256": "c15835b2bd83ae4dc55dfaad2d8286c301a166680ab648099fa672e95f6d6ac0",
+          "valid_until": "2030-01-01T00:00:00Z",
+          "spki_pem_path": "relay1_ed25519.pub.pem"
+        }
+      ],
+      "upstreams_allowed": [
+        "origin-demo"
+      ]
+    },
+    {
+      "deployment_id": "relay-2-demo",
+      "role": "relay",
+      "model": "Qwen3-0.6B",
+      "signs_every_response": true,
+      "expected_hop_count": 3,
+      "signing_keys": [
+        {
+          "key_id": "b7930d6b9678bdda",
+          "alg": "ed25519",
+          "spki_sha256": "b7930d6b9678bddad0fd0b7e641c42882e70fa8591bb311c75286e6913042c91",
+          "valid_until": "2030-01-01T00:00:00Z",
+          "spki_pem_path": "relay2_ed25519.pub.pem"
+        }
+      ],
+      "upstreams_allowed": [
+        "relay-1-demo",
+        "origin-demo"
+      ]
+    }
+  ]
+}
